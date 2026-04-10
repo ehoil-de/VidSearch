@@ -144,7 +144,7 @@ worker는 아래 도구에 의존합니다.
 ### 3. worker 파이프라인 실행
 
 ```bash
-python backend/worker/worker.py
+python -m backend.worker.worker
 ```
 
 이 명령은 다음을 수행합니다.
@@ -157,8 +157,16 @@ python backend/worker/worker.py
 다른 입력 파일도 직접 전달할 수 있습니다.
 
 ```bash
-python backend/worker/worker.py /path/to/video.mp4
+python -m backend.worker.worker /path/to/video.mp4
 ```
+
+OpenAI API로 전사까지 실행하려면 다음 옵션을 사용합니다.
+
+```bash
+python -m backend.worker.worker --transcribe
+```
+
+이 경우 전사 결과는 `backend/uploads/transcripts/<video_name>.txt`에도 저장됩니다.
 
 ### 4. API 서버 실행
 

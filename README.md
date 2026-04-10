@@ -144,7 +144,7 @@ Both binaries must be available in `PATH`.
 ### 3. Run the worker pipeline
 
 ```bash
-python backend/worker/worker.py
+python -m backend.worker.worker
 ```
 
 This will:
@@ -157,8 +157,16 @@ This will:
 You can also pass a custom input path:
 
 ```bash
-python backend/worker/worker.py /path/to/video.mp4
+python -m backend.worker.worker /path/to/video.mp4
 ```
+
+To run transcription with the OpenAI API:
+
+```bash
+python -m backend.worker.worker --transcribe
+```
+
+This also writes the transcript to `backend/uploads/transcripts/<video_name>.txt`.
 
 ### 4. Run the API server
 
