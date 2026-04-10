@@ -166,7 +166,20 @@ OpenAI API로 전사까지 실행하려면 다음 옵션을 사용합니다.
 python -m backend.worker.worker --transcribe
 ```
 
-이 경우 전사 결과는 `backend/uploads/transcripts/<video_name>.txt`에도 저장됩니다.
+이 경우 아래 파일도 저장됩니다.
+
+- 전사 텍스트: `backend/uploads/transcripts/<video_name>.txt`
+- 구간별 타임스탬프: `backend/uploads/transcripts/<video_name>.segments.json`
+
+현재 파이프라인은 구간별 타임스탬프를 저장하기 때문에 기본 전사 모델로 `whisper-1`을 사용합니다.
+
+전사 언어 기본값은 `--language en`이고, `VidSearch`, `ffmpeg`, `ffprobe`, `Whisper`, `OpenAI API` 같은 기술 용어를 포함한 기본 prompt를 사용합니다.
+
+필요하면 직접 바꿀 수 있습니다.
+
+```bash
+python -m backend.worker.worker --transcribe --language ko --prompt "VidSearch, ffmpeg, ffprobe, Whisper API, OpenAI API"
+```
 
 ### 4. API 서버 실행
 

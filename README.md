@@ -166,7 +166,20 @@ To run transcription with the OpenAI API:
 python -m backend.worker.worker --transcribe
 ```
 
-This also writes the transcript to `backend/uploads/transcripts/<video_name>.txt`.
+This also writes:
+
+- transcript text to `backend/uploads/transcripts/<video_name>.txt`
+- segment timestamps to `backend/uploads/transcripts/<video_name>.segments.json`
+
+The default transcription model is `whisper-1` because the current pipeline saves segment timestamps.
+
+The transcription defaults to `--language en` and includes a technical-domain prompt for terms such as `VidSearch`, `ffmpeg`, `ffprobe`, `Whisper`, and `OpenAI API`.
+
+You can override them:
+
+```bash
+python -m backend.worker.worker --transcribe --language ko --prompt "VidSearch, ffmpeg, ffprobe, Whisper API, OpenAI API"
+```
 
 ### 4. Run the API server
 
