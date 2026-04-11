@@ -5,6 +5,7 @@ from pathlib import Path
 from backend.worker.services.media import extract_audio, probe_video
 from backend.worker.services.transcription import transcribe_audio
 
+# 전사 품질을 높이기 위해, 현재 샘플 영상 주제와 관련된 고유명사/용어를 기본 힌트로 둡니다.
 DEFAULT_TRANSCRIPTION_PROMPT = (
     "Startup interview about Airbnb's early history. Terms and names may include "
     "Brian Chesky, Joe Gebbia, Rhode Island School of Design, RISD, San Francisco, "
@@ -15,7 +16,20 @@ DEFAULT_TRANSCRIPTION_PROMPT = (
 )
 
 
+# ==========================================
+# 함수명: main
+# 인자: 없음
+# 반환값: 없음
+# 작동 방식:
+# - CLI 인자를 읽어 입력 영상 경로와 출력 폴더를 결정합니다.
+# - ffprobe로 메타데이터를 추출하고 ffmpeg로 오디오를 생성합니다.
+# - 옵션이 켜져 있으면 OpenAI 전사를 수행하고 txt/json 파일로 저장합니다.
+# - 최종 결과를 JSON 형태로 stdout에 출력합니다.
+# 작성자: 정태인
+# 작성일: 2026-04-11
+# ==========================================
 def main() -> None:
+    # argparse를 사용해 worker 실행 옵션을 정의합니다.
     parser = argparse.ArgumentParser(
         description="Extract video metadata and audio for a local media asset."
     )
@@ -62,38 +76,47 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # 사용자가 입력한 경로를 절대경로로 정규화합니다.
     video_path = Path(args.video_path).expanduser().resolve()
     audio_output_dir = Path(args.audio_output_dir).expanduser().resolve()
     transcript_output_dir = Path(args.transcript_output_dir).expanduser().resolve()
 
+    # 1) 비디오 메타데이터 추출
     metadata = probe_video(video_path, include_raw=args.include_raw)
+    # 2) 전사용 wav 오디오 추출
     audio_path = extract_audio(video_path, audio_output_dir)
     transcription = None
     transcript_path = None
     transcript_segments_path = None
     if args.transcribe:
+        # 3) 필요할 때만 OpenAI API로 전사를 수행합니다.
         transcription = transcribe_audio(
             audio_path,
             model=args.transcription_model,
             language=args.language,
             prompt=args.prompt,
         )
+        # 전사 결과를 파일로 남기기 위한 출력 폴더를 생성합니다.
         transcript_output_dir.mkdir(parents=True, exist_ok=True)
         transcript_path = transcript_output_dir / f"{video_path.stem}.txt"
         transcript_segments_path = transcript_output_dir / f"{video_path.stem}.segments.json"
+        # 사람이 읽기 쉽게 segment 단위로 줄바꿈한 txt 파일을 생성합니다.
         transcript_text = "\n".join(
             segment["text"].strip()
             for segment in transcription["segments"]
             if segment.get("text")
         )
         if not transcript_text:
+            # segment가 비어 있으면 전체 전사 텍스트를 그대로 저장합니다.
             transcript_text = transcription["text"]
         transcript_path.write_text(transcript_text, encoding="utf-8")
+        # 구간별 타임스탬프와 텍스트는 별도 JSON 파일로 저장합니다.
         transcript_segments_path.write_text(
             json.dumps(transcription["segments"], indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
 
+    # 이후 DB 저장이나 API 연결이 쉬우도록 결과를 하나의 JSON 구조로 묶습니다.
     result = {
         "video_path": str(video_path),
         "audio_path": str(audio_path),
@@ -108,4 +131,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # 모듈을 직접 실행했을 때만 main()을 호출합니다.
     main()
