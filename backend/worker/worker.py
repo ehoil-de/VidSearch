@@ -33,42 +33,50 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Extract video metadata and audio for a local media asset."
     )
+    # 처리할 원본 비디오 경로를 받습니다. 값을 생략하면 샘플 영상을 기본으로 사용합니다.
     parser.add_argument(
         "video_path",
         nargs="?",
         default="backend/uploads/sample_vid.mp4",
         help="Path to the source video file.",
     )
+    # 추출된 wav 오디오를 저장할 폴더를 지정합니다.
     parser.add_argument(
         "--audio-output-dir",
         default="backend/uploads/audio",
         help="Directory where the extracted audio file will be written.",
     )
+    # 전사 결과 txt/json 파일을 저장할 폴더를 지정합니다.
     parser.add_argument(
         "--transcript-output-dir",
         default="backend/uploads/transcripts",
         help="Directory where the transcript text file will be written.",
     )
+    # ffprobe의 원본 JSON payload까지 결과에 포함할지 여부를 정합니다.
     parser.add_argument(
         "--include-raw",
         action="store_true",
         help="Include the full ffprobe payload in the output JSON.",
     )
+    # 추출한 오디오를 OpenAI API로 전사할지 여부를 정합니다.
     parser.add_argument(
         "--transcribe",
         action="store_true",
         help="Transcribe the extracted audio with the OpenAI API.",
     )
+    # 전사 시 사용할 OpenAI 모델 이름을 지정합니다.
     parser.add_argument(
         "--transcription-model",
         default="whisper-1",
         help="OpenAI transcription model to use when --transcribe is set.",
     )
+    # 입력 오디오의 언어 힌트를 지정합니다.
     parser.add_argument(
         "--language",
         default="en",
         help="Input audio language hint for transcription, such as en or ko.",
     )
+    # 고유명사나 도메인 용어 인식을 돕기 위한 전사 힌트 문장을 지정합니다.
     parser.add_argument(
         "--prompt",
         default=DEFAULT_TRANSCRIPTION_PROMPT,
