@@ -2,34 +2,34 @@
 
 ## TL;DR
 
-- Current system is mostly a local worker pipeline, not a full end-to-end product yet
-- The only implemented backend flow is local video processing with `ffprobe` and `ffmpeg`
-- API ingestion, database storage, async jobs, transcription, and search are target architecture
+- 현재 시스템은 완성된 end-to-end 제품이라기보다 로컬 worker 파이프라인에 가깝습니다.
+- 실제로 구현된 백엔드 흐름은 로컬 비디오에 대해 `ffprobe`와 `ffmpeg`를 실행하는 부분입니다.
+- API 업로드, DB 저장, 비동기 잡, 전사, 검색은 목표 아키텍처입니다.
 
-## Current State
+## 현재 상태
 
-Today, VidSearch has two concrete backend pieces:
+지금 VidSearch에는 백엔드 기준으로 두 가지 구체적인 구성요소가 있습니다.
 
-- A minimal FastAPI app in `backend/api/main.py`
-- A worker CLI that reads a local video, extracts metadata and audio, and prints JSON
+- `backend/api/main.py`의 최소 FastAPI 앱
+- 로컬 비디오를 읽고 메타데이터와 오디오를 추출한 뒤 JSON을 출력하는 worker CLI
 
-Implemented worker code:
+구현된 worker 코드:
 
 - `backend/worker/services/media.py`
 - `backend/worker/worker.py`
 
-The current system does not yet have:
+현재 아직 없는 것:
 
-- Persistent database storage
-- Asset records
-- Analysis job orchestration
-- Whisper transcription
-- LLM summarization
-- Search features
+- 영속적인 데이터베이스 저장
+- asset 레코드
+- 분석 잡 오케스트레이션
+- Whisper 전사
+- LLM 요약
+- 검색 기능
 
-## Target Architecture
+## 목표 아키텍처
 
-The intended system has five parts:
+의도하는 시스템은 다섯 부분으로 구성됩니다.
 
 1. API
 2. Storage
@@ -37,40 +37,40 @@ The intended system has five parts:
 4. Database
 5. Frontend
 
-Their roles are:
+각 역할은 다음과 같습니다.
 
-- API accepts uploads or source references and returns quickly
-- Storage keeps the original media asset
-- Worker runs slow media analysis tasks
-- Database stores structured outputs and processing state
-- Frontend exposes search and navigation features
+- API는 업로드나 소스 참조를 받고 빠르게 응답합니다.
+- Storage는 원본 미디어를 보관합니다.
+- Worker는 시간이 오래 걸리는 미디어 분석을 수행합니다.
+- Database는 구조화된 결과와 처리 상태를 저장합니다.
+- Frontend는 검색과 타임스탬프 이동 기능을 제공합니다.
 
-## Intended Processing Flow
+## 의도한 처리 흐름
 
-The target end-to-end flow is:
+목표 end-to-end 흐름은 다음과 같습니다.
 
-1. A user uploads a video or registers a storage reference
-2. The API stores the source and creates a work item
-3. The worker extracts metadata and audio
-4. The worker generates transcript, summary, and keywords
-5. The system stores structured outputs
-6. The frontend uses them for search and timestamp navigation
+1. 사용자가 비디오를 업로드하거나 저장소 참조를 등록합니다.
+2. API가 소스를 저장하고 작업 항목을 만듭니다.
+3. Worker가 메타데이터와 오디오를 추출합니다.
+4. Worker가 전사, 요약, 키워드를 생성합니다.
+5. 시스템이 구조화된 결과를 저장합니다.
+6. Frontend가 이를 검색과 타임스탬프 탐색에 사용합니다.
 
-## Design Direction
+## 설계 방향
 
-Two architectural choices matter most:
+핵심 설계 원칙은 두 가지입니다.
 
-- Keep long-running media processing out of the API path
-- Separate asset identity from the underlying storage implementation
+- 오래 걸리는 미디어 처리는 API 요청 경로 밖으로 분리합니다.
+- asset 식별자는 실제 저장 방식과 분리합니다.
 
-That keeps the system responsive and makes it easier to support local files first, then cloud storage later.
+이렇게 하면 API 응답성을 유지할 수 있고, 초기에는 로컬 파일을 쓰더라도 이후 클라우드 저장소로 확장하기 쉬워집니다.
 
-## Next Steps
+## 다음 단계
 
-The most likely near-term additions are:
+가까운 우선순위는 다음과 같습니다.
 
-- Database persistence
-- Job state tracking
-- Whisper integration
-- End-to-end async processing
-- LLM summary and keyword generation
+- 데이터베이스 저장 추가
+- 잡 상태 추적 추가
+- Whisper 연동
+- end-to-end 비동기 처리
+- LLM 요약 및 키워드 생성

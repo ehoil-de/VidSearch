@@ -2,73 +2,73 @@
 
 ## TL;DR
 
-- Current working flow: local video -> `ffprobe` metadata -> `ffmpeg` audio extraction -> JSON output
-- Implemented code lives in `backend/worker/services/media.py` and `backend/worker/worker.py`
-- Transcription, summarization, database persistence, and job orchestration are planned, not implemented
+- 현재 동작하는 흐름은 로컬 비디오 -> `ffprobe` 메타데이터 추출 -> `ffmpeg` 오디오 추출 -> JSON 출력입니다.
+- 구현 코드는 `backend/worker/services/media.py`와 `backend/worker/worker.py`에 있습니다.
+- 전사, 요약, DB 저장, 잡 오케스트레이션은 아직 계획 단계입니다.
 
-## Current Flow
+## 현재 흐름
 
-The current pipeline is a small worker-side slice that processes a local video file.
+현재 파이프라인은 로컬 비디오 파일을 처리하는 작은 worker 중심 흐름만 구현되어 있습니다.
 
-1. Read a local video from `backend/uploads/sample_vid.mp4`
-2. Extract metadata with `ffprobe`
-3. Extract mono `wav` audio at `16 kHz`
-4. Print the result as JSON to stdout
+1. `backend/uploads/sample_vid.mp4` 같은 로컬 비디오를 읽습니다.
+2. `ffprobe`로 메타데이터를 추출합니다.
+3. `16 kHz` 모노 `wav` 오디오를 추출합니다.
+4. 결과를 JSON으로 stdout에 출력합니다.
 
-Current implementation:
+현재 구현 위치:
 
 - `backend/worker/services/media.py`
 - `backend/worker/worker.py`
 
-## Inputs and Outputs
+## 입력과 출력
 
-Current input:
+현재 입력:
 
-- A local video file path
+- 로컬 비디오 파일 경로
 
-Current outputs:
+현재 출력:
 
-- Video metadata such as duration, codecs, dimensions, and audio presence
-- Extracted audio file under `backend/uploads/audio`
-- JSON result printed by the worker CLI
+- 재생 시간, 코덱, 해상도, 오디오 존재 여부 등의 비디오 메타데이터
+- `backend/uploads/audio` 아래에 저장되는 추출 오디오 파일
+- worker CLI가 출력하는 JSON 결과
 
-## Current Stages
+## 현재 단계
 
-### Metadata Extraction
+### 메타데이터 추출
 
-The worker uses `ffprobe` to collect structured metadata from the source video.
+worker가 `ffprobe`를 사용해 소스 비디오의 구조화된 메타데이터를 수집합니다.
 
-### Audio Extraction
+### 오디오 추출
 
-The worker uses `ffmpeg` to extract transcription-friendly audio as mono `wav` at `16 kHz`.
+worker가 `ffmpeg`를 사용해 전사용으로 적합한 `16 kHz` 모노 `wav` 파일을 생성합니다.
 
-## Planned Stages
+## 계획된 단계
 
-These stages are part of the intended pipeline but are not implemented yet.
+아래 단계들은 목표 파이프라인에 포함되지만 아직 구현되지 않았습니다.
 
-- Asset registration
-- Analysis job creation
-- Whisper transcription
-- Transcript normalization
-- LLM summary and keyword generation
-- Database persistence
-- Search and retrieval features
+- asset 등록
+- 분석 잡 생성
+- Whisper 전사
+- transcript 정규화
+- LLM 요약 및 키워드 생성
+- 데이터베이스 저장
+- 검색 및 탐색 기능
 
-## Failure Points
+## 실패 지점
 
-Likely failures in the current slice:
+현재 구현 범위에서 예상되는 주요 실패 지점은 다음과 같습니다.
 
-- Missing or invalid video file
-- Unsupported or corrupted media
-- `ffprobe` execution failure
-- `ffmpeg` execution failure
-- Video with no usable audio
+- 비디오 파일이 없거나 경로가 잘못된 경우
+- 지원하지 않거나 손상된 미디어인 경우
+- `ffprobe` 실행 실패
+- `ffmpeg` 실행 실패
+- 사용할 수 있는 오디오가 없는 비디오인 경우
 
-## Requirements
+## 요구사항
 
-The current worker depends on system-installed tools:
+현재 worker는 시스템에 설치된 아래 바이너리에 의존합니다.
 
 - `ffprobe`
 - `ffmpeg`
 
-If either binary is missing from `PATH`, the worker will fail at runtime.
+둘 중 하나라도 `PATH`에 없으면 실행 시 실패합니다.

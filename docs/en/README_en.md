@@ -1,0 +1,198 @@
+# VidSearch
+
+## Project Overview
+
+This project is a beginner media data pipeline built around local video processing.
+It focuses on how a raw video file can be inspected, converted into structured metadata, and prepared for later search-oriented processing.
+
+The current version of the project emphasizes:
+
+- local video processing with Python
+- metadata extraction with `ffprobe`
+- audio extraction with `ffmpeg`
+- a small worker CLI that runs the current pipeline slice
+- a minimal FastAPI app as the starting API layer
+- a minimal `React + Vite` frontend scaffold for the future UI layer
+- documentation of the current pipeline and target architecture
+
+**This project is currently in progress.**
+**The current implementation includes a runnable worker pipeline for metadata and audio extraction plus supporting documentation.**
+
+---
+
+## What I Built
+
+- Built a worker-side pipeline that reads a local video file
+- Extracted structured video metadata with `ffprobe`
+- Extracted mono `wav` audio at `16 kHz` with `ffmpeg`
+- Added a CLI entry point to run the current pipeline and print JSON output
+- Added a minimal FastAPI app as the initial API starting point
+- Documented the current pipeline and the target architecture
+- Added Korean documentation versions under `docs/kr`
+
+---
+
+## Pipeline Flow
+
+> local video file
+> -> probe metadata with `ffprobe`
+> -> extract audio with `ffmpeg`
+> -> JSON output
+> -> planned transcription / summarization / search stages
+
+Current refresh strategy:
+
+- the current worker processes one local video file per run
+- metadata is extracted directly from the source file on each run
+- audio output is regenerated on each run
+- later stages such as transcription, summarization, and persistence are planned but not implemented
+
+---
+
+## Current System Design
+
+I designed the project around a small worker-first pipeline before adding full ingestion and retrieval layers.
+
+Current design decisions:
+
+**Worker-first implementation**
+
+- The current executable slice is focused on media processing before database or job orchestration is added
+
+**Local-file input**
+
+- The current pipeline starts from a local file under `backend/uploads`
+
+**Structured metadata extraction**
+
+- Video metadata is collected in a normalized JSON shape for later persistence
+
+**Transcription-friendly audio output**
+
+- Audio is extracted as mono `wav` at `16 kHz` so it can be reused in later speech-to-text stages
+
+**Documented current state vs. target state**
+
+- The docs separate what is already implemented from what is planned next
+
+---
+
+## Project Structure
+
+- `backend/worker/worker.py`: CLI entry point for the current media pipeline
+- `backend/worker/services/media.py`: media probing and audio extraction logic
+- `backend/api/main.py`: minimal FastAPI app
+- `backend/uploads/`: local sample input and extracted audio output location
+- `backend/requirements.txt`: backend Python dependencies
+- `frontend/`: minimal `React + Vite` frontend scaffold
+- `docs/pipeline.md`: current pipeline overview
+- `docs/architecture.md`: current and target architecture overview
+- `docs/kr/pipeline_kr.md`: Korean pipeline overview
+- `docs/kr/architecture_kr.md`: Korean architecture overview
+
+---
+
+## Key Learnings
+
+- Why media-processing work should be separated from the API request path
+- Why current implementation status and target architecture should be documented separately
+- Why transcription-ready audio formatting matters early in a media pipeline
+
+---
+
+## Limitations
+
+- The current pipeline only supports local file input
+- There is no database persistence yet
+- There is no job queue or asynchronous orchestration yet
+- Whisper transcription is not implemented yet
+- LLM summarization and keyword generation are not implemented yet
+- The FastAPI app is currently only a minimal starting point
+- The frontend is intentionally minimal, built with `React + Vite`, and is not part of the current core workflow
+
+---
+
+## Future Improvements
+
+- Add persistent storage for structured outputs
+- Add job-state tracking and asynchronous execution
+- Integrate Whisper transcription
+- Add summary and keyword generation
+- Support cloud-backed media sources instead of local-only input
+- Expand the `React + Vite` frontend after the backend pipeline is more complete
+- Keep the frontend minimal until the backend pipeline is more complete
+
+---
+
+## How To Run
+
+### 1. Install backend dependencies
+
+```bash
+pip install -r backend/requirements.txt
+```
+
+### 2. Make sure system tools are installed
+
+The worker depends on:
+
+- `ffprobe`
+- `ffmpeg`
+
+Both binaries must be available in `PATH`.
+
+### 3. Run the worker pipeline
+
+```bash
+python -m backend.worker.worker
+```
+
+This will:
+
+- read `backend/uploads/sample_vid.mp4` by default
+- extract video metadata
+- generate `backend/uploads/audio/sample_vid.wav`
+- print the current result as JSON
+
+You can also pass a custom input path:
+
+```bash
+python -m backend.worker.worker /path/to/video.mp4
+```
+
+To run transcription with the OpenAI API:
+
+```bash
+python -m backend.worker.worker --transcribe
+```
+
+This also writes:
+
+- transcript text to `backend/uploads/transcripts/<video_name>.txt`
+- segment timestamps to `backend/uploads/transcripts/<video_name>.segments.json`
+
+The default transcription model is `whisper-1` because the current pipeline saves segment timestamps.
+
+The transcription defaults to `--language en` and includes a technical-domain prompt for terms such as `VidSearch`, `ffmpeg`, `ffprobe`, `Whisper`, and `OpenAI API`.
+
+You can override them:
+
+```bash
+python -m backend.worker.worker --transcribe --language ko --prompt "VidSearch, ffmpeg, ffprobe, Whisper API, OpenAI API"
+```
+
+### 4. Run the API server
+
+```bash
+uvicorn backend.api.main:app --reload
+```
+
+Current note:
+
+- the API currently exposes only a minimal root endpoint
+
+- Optional: the repository also includes a minimal `React + Vite` frontend scaffold under `frontend/`, but it is not part of the current core pipeline flow
+
+---
+
+---
