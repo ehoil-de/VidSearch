@@ -16,7 +16,7 @@ from typing import Any
 # - 비디오 스트림과 오디오 스트림을 분리해서 필요한 필드만 추출합니다.
 # - 이후 저장이나 출력에 쓰기 쉬운 형태의 dict로 반환합니다.
 # 작성자: 정태인
-# 작성일: 2026-04-11
+# 작성일: 2026-04-02
 # ==========================================
 def probe_video(video_path: str | Path, *, include_raw: bool = False) -> dict[str, Any]:
     # 입력 경로를 절대경로로 바꾸고 존재 여부를 먼저 확인합니다.
@@ -85,7 +85,7 @@ def probe_video(video_path: str | Path, *, include_raw: bool = False) -> dict[st
 # - ffmpeg를 사용해 비디오에서 오디오 스트림만 분리합니다.
 # - 전사용으로 적합한 mono 16-bit PCM wav 파일을 생성합니다.
 # 작성자: 정태인
-# 작성일: 2026-04-11
+# 작성일: 2026-04-02
 # ==========================================
 def extract_audio(
     video_path: str | Path,
@@ -132,7 +132,7 @@ def extract_audio(
 # - 비어 있는 값은 None으로 처리합니다.
 # - 값이 있으면 int로 변환합니다.
 # 작성자: 정태인
-# 작성일: 2026-04-11
+# 작성일: 2026-04-02
 # ==========================================
 def _to_int(value: Any) -> int | None:
     if value in (None, ""):
@@ -149,7 +149,7 @@ def _to_int(value: Any) -> int | None:
 # - 비어 있는 값은 None으로 처리합니다.
 # - 값이 있으면 float로 변환합니다.
 # 작성자: 정태인
-# 작성일: 2026-04-11
+# 작성일: 2026-04-02
 # ==========================================
 def _to_float(value: Any) -> float | None:
     if value in (None, ""):
@@ -166,7 +166,7 @@ def _to_float(value: Any) -> float | None:
 # - ffprobe가 주는 frame rate 값을 실수형 fps로 변환합니다.
 # - 값이 비어 있거나 분모가 0이면 None을 반환합니다.
 # 작성자: 정태인
-# 작성일: 2026-04-11
+# 작성일: 2026-04-02
 # ==========================================
 def _parse_fraction(value: Any) -> float | None:
     if value in (None, "", "0/0"):

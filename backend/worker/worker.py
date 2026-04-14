@@ -26,7 +26,7 @@ DEFAULT_TRANSCRIPTION_PROMPT = (
 # - 옵션이 켜져 있으면 OpenAI 전사를 수행하고 txt/json 파일로 저장합니다.
 # - 최종 결과를 JSON 형태로 stdout에 출력합니다.
 # 작성자: 정태인
-# 작성일: 2026-04-11
+# 수정일: 2026-04-11
 # ==========================================
 def main() -> None:
     # argparse를 사용해 worker 실행 옵션을 정의합니다.
@@ -45,6 +45,12 @@ def main() -> None:
         "--audio-output-dir",
         default="backend/uploads/audio",
         help="Directory where the extracted audio file will be written.",
+    )
+    # 추출된 메타데이터 JSON을 저장할 폴더를 지정합니다.
+    parser.add_argument(
+        "--metadata-output-dir",
+        default="backend/uploads/metadata",
+        help="Directory where the extracted metadata JSON file will be written.",
     )
     # 전사 결과 txt/json 파일을 저장할 폴더를 지정합니다.
     parser.add_argument(
@@ -87,10 +93,17 @@ def main() -> None:
     # 사용자가 입력한 경로를 절대경로로 정규화합니다.
     video_path = Path(args.video_path).expanduser().resolve()
     audio_output_dir = Path(args.audio_output_dir).expanduser().resolve()
+    metadata_output_dir = Path(args.metadata_output_dir).expanduser().resolve()
     transcript_output_dir = Path(args.transcript_output_dir).expanduser().resolve()
 
     # 1) 비디오 메타데이터 추출
     metadata = probe_video(video_path, include_raw=args.include_raw)
+    # 메타데이터를 JSON 파일로 저장합니다.
+    metadata_output_dir.mkdir(parents=True, exist_ok=True)
+    metadata_path = metadata_output_dir / f"{video_path.stem}.json"
+    metadata_path.write_text(
+        json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
     # 2) 전사용 wav 오디오 추출
     audio_path = extract_audio(video_path, audio_output_dir)
     transcription = None
@@ -128,6 +141,7 @@ def main() -> None:
     result = {
         "video_path": str(video_path),
         "audio_path": str(audio_path),
+        "metadata_path": str(metadata_path),
         "transcript_path": str(transcript_path) if transcript_path else None,
         "transcript_segments_path": (
             str(transcript_segments_path) if transcript_segments_path else None
