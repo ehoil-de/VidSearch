@@ -52,6 +52,25 @@ When `--transcribe` is set, the worker calls the OpenAI Whisper API (`whisper-1`
 - `<video_name>.txt`: human-readable transcript text
 - `<video_name>.segments.json`: per-segment start/end timestamps with text
 
+## Audio Extraction — Future Considerations
+
+### Format Change (WAV → MP3)
+
+Audio is currently extracted as uncompressed WAV (PCM).
+WAV is lossless but produces large files, which can hit the OpenAI API 25MB file size limit for longer videos.
+
+Switching to MP3 would reduce file size to roughly 1/10 at the same 16kHz mono settings.
+Since Whisper is used for speech recognition, the lossy compression of MP3 has no meaningful impact on transcription accuracy.
+The current sample video does not trigger this limit, so the change is deferred until long-video support becomes a priority.
+
+### Long Video Splitting
+
+Videos that produce audio files exceeding 25MB will need to be split into chunks, transcribed separately, and merged.
+Splitting at arbitrary byte boundaries risks cutting mid-sentence, degrading transcription quality at the boundaries.
+The planned approach is to use ffmpeg's `silencedetect` filter to identify natural pause points and split there.
+
+---
+
 ## Planned Stages
 
 These stages are part of the intended pipeline but are not implemented yet.
