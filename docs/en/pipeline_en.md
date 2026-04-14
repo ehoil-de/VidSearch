@@ -10,7 +10,7 @@
 
 The current pipeline is a small worker-side slice that processes a local video file.
 
-1. Read a local video from `backend/uploads/sample_vid.mp4`
+1. Read a local video from `backend/uploads/videos/sample_vid.mp4`
 2. Extract metadata with `ffprobe`
 3. Extract mono `wav` audio at `16 kHz`
 4. If `--transcribe` is set, call the OpenAI Whisper API and save `.txt` and `.segments.json` output

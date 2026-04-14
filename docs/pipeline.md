@@ -10,7 +10,7 @@
 
 현재 파이프라인은 로컬 비디오 파일을 처리하는 작은 worker 중심 흐름으로 구현되어 있다.
 
-1. `backend/uploads/sample_vid.mp4` 같은 로컬 비디오를 읽는다.
+1. `backend/uploads/videos/sample_vid.mp4` 같은 로컬 비디오를 읽는다.
 2. `ffprobe`로 메타데이터를 추출한다.
 3. `16 kHz` 모노 `wav` 오디오를 추출한다.
 4. `--transcribe` 옵션이 켜진 경우, OpenAI Whisper API로 전사하고 결과를 `.txt`와 `.segments.json`으로 저장한다.

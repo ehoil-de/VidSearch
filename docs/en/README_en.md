@@ -101,7 +101,10 @@ Current design decisions:
 - `backend/worker/services/media.py`: media probing and audio extraction logic
 - `backend/worker/services/transcription.py`: OpenAI Whisper transcription logic
 - `backend/api/main.py`: minimal FastAPI app
-- `backend/uploads/`: local sample input and extracted audio output location
+- `backend/uploads/videos/`: input video files
+- `backend/uploads/audio/`: extracted audio output
+- `backend/uploads/metadata/`: extracted metadata JSON output
+- `backend/uploads/transcripts/`: transcription output
 - `backend/requirements.txt`: backend Python dependencies
 - `frontend/`: minimal `React + Vite` frontend scaffold
 - `docs/pipeline.md`: current pipeline overview (Korean)
@@ -166,42 +169,41 @@ python -m backend.worker.worker
 
 This will:
 
-- read `backend/uploads/sample_vid.mp4` by default
+- read `backend/uploads/videos/sample_vid.mp4` by default
 - extract video metadata and save it to `backend/uploads/metadata/sample_vid.json`
 - generate `backend/uploads/audio/sample_vid.wav`
 - print the current result as JSON
 
-You can also pass a custom input path:
+### Using Makefile (recommended)
 
 ```bash
-python -m backend.worker.worker /path/to/video.mp4
+make run-sample_vid.mp4                    # metadata + audio extraction
+make transcribe-sample_vid.mp4             # + transcription (English)
+make transcribe-sample_vid.mp4 LANG=ko     # + transcription (Korean)
+make api                                   # run API server
 ```
 
-To run transcription with the OpenAI API:
+Place video files under `backend/uploads/videos/` and pass the filename after `run-` or `transcribe-`.
+
+### Running directly
 
 ```bash
-python -m backend.worker.worker --transcribe
+python -m backend.worker.worker backend/uploads/videos/video.mp4
+python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe
+python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --language ko
 ```
-
-This also writes:
-
-- transcript text to `backend/uploads/transcripts/<video_name>.txt`
-- segment timestamps to `backend/uploads/transcripts/<video_name>.segments.json`
 
 The default transcription model is `whisper-1` because the current pipeline saves segment timestamps.
 
-The transcription defaults to `--language en` and includes a technical-domain prompt for terms such as `VidSearch`, `ffmpeg`, `ffprobe`, `Whisper`, and `OpenAI API`.
+Transcription output is written to:
 
-You can override them:
-
-```bash
-python -m backend.worker.worker --transcribe --language ko --prompt "VidSearch, ffmpeg, ffprobe, Whisper API, OpenAI API"
-```
+- transcript text: `backend/uploads/transcripts/<video_name>.txt`
+- segment timestamps: `backend/uploads/transcripts/<video_name>.segments.json`
 
 ### 4. Run the API server
 
 ```bash
-uvicorn backend.api.main:app --reload
+make api
 ```
 
 Current note:

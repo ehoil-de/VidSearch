@@ -101,7 +101,10 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/worker/services/media.py`: 메타데이터 추출 및 오디오 변환 로직
 - `backend/worker/services/transcription.py`: OpenAI Whisper 전사 로직
 - `backend/api/main.py`: 최소 FastAPI 앱
-- `backend/uploads/`: 샘플 입력 비디오 및 추출 오디오 출력 위치
+- `backend/uploads/videos/`: 입력 비디오 파일 위치
+- `backend/uploads/audio/`: 추출된 오디오 출력 위치
+- `backend/uploads/metadata/`: 추출된 메타데이터 JSON 출력 위치
+- `backend/uploads/transcripts/`: 전사 결과 출력 위치
 - `backend/requirements.txt`: backend Python 의존성
 - `frontend/`: 최소 `React + Vite` 프론트엔드 스캐폴드
 - `docs/pipeline.md`: 현재 파이프라인 개요 (한국어)
@@ -166,42 +169,43 @@ python -m backend.worker.worker
 
 이 명령은 다음을 수행한다.
 
-- 기본값으로 `backend/uploads/sample_vid.mp4`를 읽는다.
+- 기본값으로 `backend/uploads/videos/sample_vid.mp4`를 읽는다.
 - 비디오 메타데이터를 추출하고 `backend/uploads/metadata/sample_vid.json`으로 저장한다.
 - `backend/uploads/audio/sample_vid.wav`를 생성한다.
 - 현재 결과를 JSON으로 출력한다.
 
+### Makefile로 실행 (권장)
+
+```bash
+make run-sample_vid.mp4               # 메타데이터 + 오디오 추출
+make transcribe-sample_vid.mp4        # + 전사 (기본 영어)
+make transcribe-sample_vid.mp4 LANG=ko  # + 전사 (한국어)
+make api                              # API 서버 실행
+```
+
+영상 파일은 `backend/uploads/videos/` 아래에 두면 된다.
+
+### 직접 실행
+
 다른 입력 파일도 직접 전달할 수 있다.
 
 ```bash
-python -m backend.worker.worker /path/to/video.mp4
+python -m backend.worker.worker backend/uploads/videos/video.mp4
+python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe
+python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --language ko
 ```
 
-OpenAI API로 전사까지 실행하려면 다음 옵션을 사용한다.
+현재 파이프라인은 구간별 타임스탬프를 저장하기 때문에 기본 전사 모델로 `whisper-1`을 사용한다.
 
-```bash
-python -m backend.worker.worker --transcribe
-```
-
-이 경우 아래 파일도 저장된다.
+전사 결과는 아래 경로에 저장된다.
 
 - 전사 텍스트: `backend/uploads/transcripts/<video_name>.txt`
 - 구간별 타임스탬프: `backend/uploads/transcripts/<video_name>.segments.json`
 
-현재 파이프라인은 구간별 타임스탬프를 저장하기 때문에 기본 전사 모델로 `whisper-1`을 사용한다.
-
-전사 언어 기본값은 `--language en`이고, `VidSearch`, `ffmpeg`, `ffprobe`, `Whisper`, `OpenAI API` 같은 기술 용어를 포함한 기본 prompt를 사용한다.
-
-필요하면 직접 바꿀 수 있다.
-
-```bash
-python -m backend.worker.worker --transcribe --language ko --prompt "VidSearch, ffmpeg, ffprobe, Whisper API, OpenAI API"
-```
-
 ### 4. API 서버 실행
 
 ```bash
-uvicorn backend.api.main:app --reload
+make api
 ```
 
 현재 참고:
