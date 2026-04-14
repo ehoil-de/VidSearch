@@ -37,7 +37,7 @@ def main() -> None:
     parser.add_argument(
         "video_path",
         nargs="?",
-        default="backend/uploads/sample_vid.mp4",
+        default="backend/uploads/videos/sample_vid.mp4",
         help="Path to the source video file.",
     )
     # 추출된 wav 오디오를 저장할 폴더를 지정합니다.
