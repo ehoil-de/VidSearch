@@ -35,7 +35,7 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 
 ---
 
-## 내가 만든 것
+## 구현 목록
 
 - 로컬 비디오 파일을 읽는 worker 중심 파이프라인 구현
 - `ffprobe`를 사용한 구조화된 비디오 메타데이터 추출
