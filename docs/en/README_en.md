@@ -2,6 +2,12 @@
 
 ## Project Overview
 
+As video content production and consumption grows rapidly, managing and retrieving video data efficiently has become a significant problem.
+Video editors and content creators in particular spend more time managing footage and finding specific scenes than on editing itself.
+Existing tools such as Adobe Premiere, Frame.io, and Dropbox offer strong editing and collaboration features, but lack sufficient support for searching video content by what is actually said or shown inside the video.
+
+VidSearch addresses this by converting speech in video files into timestamped text, then building search and clip management on top of that structured data.
+
 This project is a beginner media data pipeline built around local video processing.
 It focuses on how a raw video file can be inspected, converted into structured metadata, and prepared for later search-oriented processing.
 
@@ -20,15 +26,23 @@ The current version of the project emphasizes:
 
 ---
 
-## What I Built
+## Technology Stack Decisions
 
-- Built a worker-side pipeline that reads a local video file
-- Extracted structured video metadata with `ffprobe`
-- Extracted mono `wav` audio at `16 kHz` with `ffmpeg`
-- Added a CLI entry point to run the current pipeline and print JSON output
-- Added a minimal FastAPI app as the initial API starting point
-- Documented the current pipeline and the target architecture
-- Added Korean documentation versions under `docs/kr`
+The initial proposal planned a Node.js + TypeScript backend, but the backend was switched to Python + FastAPI during development.
+Python provides a better ecosystem for AI-oriented pipelines — including the OpenAI SDK, Whisper, and ffmpeg integrations — and FastAPI covers the async API server needs.
+The frontend remains React + Vite + TypeScript, kept intentionally minimal while the backend pipeline is the primary focus.
+
+---
+
+## What Is Built
+
+- Worker-side pipeline that reads a local video file
+- Structured video metadata extraction with `ffprobe`
+- Mono `wav` audio extraction at `16 kHz` with `ffmpeg`
+- CLI entry point to run the current pipeline and print JSON output
+- Minimal FastAPI app as the initial API starting point
+- Documentation of the current pipeline and the target architecture
+- Korean documentation versions under `docs/kr`
 
 ---
 
@@ -51,7 +65,7 @@ Current refresh strategy:
 
 ## Current System Design
 
-I designed the project around a small worker-first pipeline before adding full ingestion and retrieval layers.
+The project is designed around a small worker-first pipeline before adding full ingestion and retrieval layers.
 
 Current design decisions:
 

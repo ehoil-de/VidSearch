@@ -46,13 +46,13 @@ The worker uses `ffmpeg` to extract transcription-friendly audio as mono `wav` a
 
 These stages are part of the intended pipeline but are not implemented yet.
 
-- Asset registration
-- Analysis job creation
-- Whisper transcription
-- Transcript normalization
-- LLM summary and keyword generation
-- Database persistence
-- Search and retrieval features
+- **Cloud integration and asset registration**: Users register videos from existing cloud storage providers (Google Drive, Dropbox, etc.) without duplicating the files. The system stores a reference to the source location.
+- **Analysis job creation**: A work item is queued asynchronously for each registered asset.
+- **Transcript normalization**: Subtitle segments are normalized into start time, end time, and text units for storage.
+- **LLM summary and keyword generation**: OpenAI API summarizes the full video content and generates keywords for search use.
+- **Database persistence**: Metadata, subtitles, summaries, and keywords are stored in PostgreSQL.
+- **Search**: Users search stored subtitles, summaries, and keywords by keyword or phrase to find relevant segments.
+- **Clip saving and sharing**: Users save a selected timestamp range as a clip and share it via link.
 
 ## Failure Points
 
