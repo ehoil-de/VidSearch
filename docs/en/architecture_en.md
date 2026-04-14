@@ -3,8 +3,8 @@
 ## TL;DR
 
 - Current system is mostly a local worker pipeline, not a full end-to-end product yet
-- The only implemented backend flow is local video processing with `ffprobe` and `ffmpeg`
-- API ingestion, database storage, async jobs, transcription, and search are target architecture
+- The implemented backend flow covers local video processing with `ffprobe`, `ffmpeg`, and Whisper transcription
+- API ingestion, database storage, async jobs, and search are target architecture
 
 ## Current State
 
