@@ -197,8 +197,8 @@ The default transcription model is `whisper-1` because the current pipeline save
 
 Transcription output is written to:
 
-- transcript text: `backend/uploads/transcripts/<video_name>.txt`
-- segment timestamps: `backend/uploads/transcripts/<video_name>.segments.json`
+- transcript text: `backend/uploads/transcripts/txt/<video_name>.txt`
+- segment timestamps: `backend/uploads/transcripts/segments/<video_name>.segments.json`
 
 ### 4. Run the API server
 

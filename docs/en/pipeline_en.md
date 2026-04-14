@@ -32,7 +32,8 @@ Current outputs:
 
 - `backend/uploads/metadata/<video_name>.json`: video metadata including duration, codecs, dimensions, and audio presence
 - `backend/uploads/audio/<video_name>.wav`: extracted audio file
-- `backend/uploads/transcripts/<video_name>.txt` + `.segments.json`: transcription output (when `--transcribe` is set)
+- `backend/uploads/transcripts/txt/<video_name>.txt`: transcript text (when `--transcribe` is set)
+- `backend/uploads/transcripts/segments/<video_name>.segments.json`: per-segment timestamps (when `--transcribe` is set)
 - JSON result printed by the worker CLI (includes all paths and content above)
 
 ## Current Stages
@@ -49,8 +50,8 @@ The worker uses `ffmpeg` to extract transcription-friendly audio as mono `wav` a
 
 When `--transcribe` is set, the worker calls the OpenAI Whisper API (`whisper-1`) and saves the result under `backend/uploads/transcripts/` in two files:
 
-- `<video_name>.txt`: human-readable transcript text
-- `<video_name>.segments.json`: per-segment start/end timestamps with text
+- `txt/<video_name>.txt`: human-readable transcript text
+- `segments/<video_name>.segments.json`: per-segment start/end timestamps with text
 
 ## Audio Extraction — Future Considerations
 

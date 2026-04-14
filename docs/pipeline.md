@@ -32,7 +32,8 @@
 
 - `backend/uploads/metadata/<video_name>.json`: 재생 시간, 코덱, 해상도, 오디오 존재 여부 등의 비디오 메타데이터
 - `backend/uploads/audio/<video_name>.wav`: 추출된 오디오 파일
-- `backend/uploads/transcripts/<video_name>.txt` + `.segments.json`: 전사 결과 (`--transcribe` 옵션 사용 시)
+- `backend/uploads/transcripts/txt/<video_name>.txt`: 전사 텍스트 (`--transcribe` 옵션 사용 시)
+- `backend/uploads/transcripts/segments/<video_name>.segments.json`: 구간별 타임스탬프 (`--transcribe` 옵션 사용 시)
 - worker CLI가 출력하는 JSON 결과 (위 경로들과 내용을 모두 포함)
 
 ## 현재 단계
@@ -48,10 +49,10 @@ worker가 `ffmpeg`를 사용해 전사용으로 적합한 `16 kHz` 모노 `wav` 
 ### Whisper 전사
 
 `--transcribe` 옵션 사용 시, worker가 OpenAI Whisper API(`whisper-1`)를 호출해 오디오를 전사한다.
-결과는 두 가지 형태로 `backend/uploads/transcripts/` 아래에 저장된다.
+결과는 두 가지 형태로 `backend/uploads/transcripts/` 아래 하위 폴더에 분리 저장된다.
 
-- `<video_name>.txt`: 사람이 읽기 쉬운 텍스트
-- `<video_name>.segments.json`: 구간별 시작/종료 타임스탬프와 텍스트
+- `txt/<video_name>.txt`: 사람이 읽기 쉬운 텍스트
+- `segments/<video_name>.segments.json`: 구간별 시작/종료 타임스탬프와 텍스트
 
 ## 오디오 추출 관련 추후 고려사항
 

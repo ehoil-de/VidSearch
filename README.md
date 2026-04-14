@@ -199,8 +199,8 @@ python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --
 
 전사 결과는 아래 경로에 저장된다.
 
-- 전사 텍스트: `backend/uploads/transcripts/<video_name>.txt`
-- 구간별 타임스탬프: `backend/uploads/transcripts/<video_name>.segments.json`
+- 전사 텍스트: `backend/uploads/transcripts/txt/<video_name>.txt`
+- 구간별 타임스탬프: `backend/uploads/transcripts/segments/<video_name>.segments.json`
 
 ### 4. API 서버 실행
 
