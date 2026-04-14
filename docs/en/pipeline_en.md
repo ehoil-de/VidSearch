@@ -2,9 +2,9 @@
 
 ## TL;DR
 
-- Current working flow: local video -> `ffprobe` metadata -> `ffmpeg` audio extraction -> JSON output
-- Implemented code lives in `backend/worker/services/media.py` and `backend/worker/worker.py`
-- Transcription, summarization, database persistence, and job orchestration are planned, not implemented
+- Current working flow: local video -> `ffprobe` metadata -> `ffmpeg` audio extraction -> (optional) Whisper transcription -> JSON output
+- Implemented code lives in `backend/worker/services/media.py`, `backend/worker/services/transcription.py`, and `backend/worker/worker.py`
+- Summarization, database persistence, and job orchestration are planned, not implemented
 
 ## Current Flow
 
@@ -13,11 +13,13 @@ The current pipeline is a small worker-side slice that processes a local video f
 1. Read a local video from `backend/uploads/sample_vid.mp4`
 2. Extract metadata with `ffprobe`
 3. Extract mono `wav` audio at `16 kHz`
-4. Print the result as JSON to stdout
+4. If `--transcribe` is set, call the OpenAI Whisper API and save `.txt` and `.segments.json` output
+5. Print the result as JSON to stdout
 
 Current implementation:
 
 - `backend/worker/services/media.py`
+- `backend/worker/services/transcription.py`
 - `backend/worker/worker.py`
 
 ## Inputs and Outputs
@@ -28,9 +30,10 @@ Current input:
 
 Current outputs:
 
-- Video metadata such as duration, codecs, dimensions, and audio presence
-- Extracted audio file under `backend/uploads/audio`
-- JSON result printed by the worker CLI
+- `backend/uploads/metadata/<video_name>.json`: video metadata including duration, codecs, dimensions, and audio presence
+- `backend/uploads/audio/<video_name>.wav`: extracted audio file
+- `backend/uploads/transcripts/<video_name>.txt` + `.segments.json`: transcription output (when `--transcribe` is set)
+- JSON result printed by the worker CLI (includes all paths and content above)
 
 ## Current Stages
 
@@ -42,13 +45,19 @@ The worker uses `ffprobe` to collect structured metadata from the source video.
 
 The worker uses `ffmpeg` to extract transcription-friendly audio as mono `wav` at `16 kHz`.
 
+### Whisper Transcription
+
+When `--transcribe` is set, the worker calls the OpenAI Whisper API (`whisper-1`) and saves the result under `backend/uploads/transcripts/` in two files:
+
+- `<video_name>.txt`: human-readable transcript text
+- `<video_name>.segments.json`: per-segment start/end timestamps with text
+
 ## Planned Stages
 
 These stages are part of the intended pipeline but are not implemented yet.
 
 - **Cloud integration and asset registration**: Users register videos from existing cloud storage providers (Google Drive, Dropbox, etc.) without duplicating the files. The system stores a reference to the source location.
 - **Analysis job creation**: A work item is queued asynchronously for each registered asset.
-- **Transcript normalization**: Subtitle segments are normalized into start time, end time, and text units for storage.
 - **LLM summary and keyword generation**: OpenAI API summarizes the full video content and generates keywords for search use.
 - **Database persistence**: Metadata, subtitles, summaries, and keywords are stored in PostgreSQL.
 - **Search**: Users search stored subtitles, summaries, and keywords by keyword or phrase to find relevant segments.

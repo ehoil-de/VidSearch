@@ -16,6 +16,7 @@ VidSearch currently has two concrete backend pieces:
 Implemented worker code:
 
 - `backend/worker/services/media.py`
+- `backend/worker/services/transcription.py`
 - `backend/worker/worker.py`
 
 The current system does not yet have:
@@ -23,7 +24,6 @@ The current system does not yet have:
 - Persistent database storage
 - Asset records
 - Analysis job orchestration
-- Whisper transcription
 - LLM summarization
 - Search features
 

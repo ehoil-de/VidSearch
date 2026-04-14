@@ -8,21 +8,22 @@ Existing tools such as Adobe Premiere, Frame.io, and Dropbox offer strong editin
 
 VidSearch addresses this by converting speech in video files into timestamped text, then building search and clip management on top of that structured data.
 
-This project is a beginner media data pipeline built around local video processing.
-It focuses on how a raw video file can be inspected, converted into structured metadata, and prepared for later search-oriented processing.
+This project is a media data pipeline built around local video processing and speech transcription.
+It focuses on how a raw video file can be inspected, have its audio extracted and transcribed with Whisper, and be shaped into structured results for search-oriented processing.
 
 The current version of the project emphasizes:
 
 - local video processing with Python
 - metadata extraction with `ffprobe`
 - audio extraction with `ffmpeg`
+- speech transcription with the OpenAI Whisper API, including per-segment timestamps
 - a small worker CLI that runs the current pipeline slice
 - a minimal FastAPI app as the starting API layer
 - a minimal `React + Vite` frontend scaffold for the future UI layer
 - documentation of the current pipeline and target architecture
 
 **This project is currently in progress.**
-**The current implementation includes a runnable worker pipeline for metadata and audio extraction plus supporting documentation.**
+**The current implementation includes a runnable worker pipeline for metadata extraction, audio extraction, and Whisper transcription, plus supporting documentation.**
 
 ---
 
@@ -39,10 +40,11 @@ The frontend remains React + Vite + TypeScript, kept intentionally minimal while
 - Worker-side pipeline that reads a local video file
 - Structured video metadata extraction with `ffprobe`
 - Mono `wav` audio extraction at `16 kHz` with `ffmpeg`
+- Speech transcription with OpenAI Whisper API, saving `.txt` and `.segments.json` output
 - CLI entry point to run the current pipeline and print JSON output
 - Minimal FastAPI app as the initial API starting point
 - Documentation of the current pipeline and the target architecture
-- Korean documentation versions under `docs/kr`
+- English documentation versions under `docs/en`
 
 ---
 
@@ -51,15 +53,17 @@ The frontend remains React + Vite + TypeScript, kept intentionally minimal while
 > local video file
 > -> probe metadata with `ffprobe`
 > -> extract audio with `ffmpeg`
+> -> (optional) Whisper transcription → `.txt` + `.segments.json`
 > -> JSON output
-> -> planned transcription / summarization / search stages
+> -> planned summarization / search stages
 
 Current refresh strategy:
 
 - the current worker processes one local video file per run
 - metadata is extracted directly from the source file on each run
 - audio output is regenerated on each run
-- later stages such as transcription, summarization, and persistence are planned but not implemented
+- transcription runs on demand via `--transcribe` and writes output files
+- later stages such as summarization and persistence are planned but not implemented
 
 ---
 
@@ -95,14 +99,15 @@ Current design decisions:
 
 - `backend/worker/worker.py`: CLI entry point for the current media pipeline
 - `backend/worker/services/media.py`: media probing and audio extraction logic
+- `backend/worker/services/transcription.py`: OpenAI Whisper transcription logic
 - `backend/api/main.py`: minimal FastAPI app
 - `backend/uploads/`: local sample input and extracted audio output location
 - `backend/requirements.txt`: backend Python dependencies
 - `frontend/`: minimal `React + Vite` frontend scaffold
-- `docs/pipeline.md`: current pipeline overview
-- `docs/architecture.md`: current and target architecture overview
-- `docs/kr/pipeline_kr.md`: Korean pipeline overview
-- `docs/kr/architecture_kr.md`: Korean architecture overview
+- `docs/pipeline.md`: current pipeline overview (Korean)
+- `docs/architecture.md`: current and target architecture overview (Korean)
+- `docs/en/pipeline_en.md`: pipeline overview (English)
+- `docs/en/architecture_en.md`: architecture overview (English)
 
 ---
 
@@ -119,7 +124,6 @@ Current design decisions:
 - The current pipeline only supports local file input
 - There is no database persistence yet
 - There is no job queue or asynchronous orchestration yet
-- Whisper transcription is not implemented yet
 - LLM summarization and keyword generation are not implemented yet
 - The FastAPI app is currently only a minimal starting point
 - The frontend is intentionally minimal, built with `React + Vite`, and is not part of the current core workflow
@@ -130,8 +134,7 @@ Current design decisions:
 
 - Add persistent storage for structured outputs
 - Add job-state tracking and asynchronous execution
-- Integrate Whisper transcription
-- Add summary and keyword generation
+- Add LLM summary and keyword generation
 - Support cloud-backed media sources instead of local-only input
 - Expand the `React + Vite` frontend after the backend pipeline is more complete
 - Keep the frontend minimal until the backend pipeline is more complete
@@ -164,7 +167,7 @@ python -m backend.worker.worker
 This will:
 
 - read `backend/uploads/sample_vid.mp4` by default
-- extract video metadata
+- extract video metadata and save it to `backend/uploads/metadata/sample_vid.json`
 - generate `backend/uploads/audio/sample_vid.wav`
 - print the current result as JSON
 

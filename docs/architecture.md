@@ -16,6 +16,7 @@
 구현된 worker 코드:
 
 - `backend/worker/services/media.py`
+- `backend/worker/services/transcription.py`
 - `backend/worker/worker.py`
 
 현재 아직 없는 것:
@@ -23,7 +24,6 @@
 - 영속적인 데이터베이스 저장
 - asset 레코드
 - 분석 잡 오케스트레이션
-- Whisper 전사
 - LLM 요약
 - 검색 기능
 

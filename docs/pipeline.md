@@ -2,22 +2,24 @@
 
 ## TL;DR
 
-- 현재 동작하는 흐름은 로컬 비디오 -> `ffprobe` 메타데이터 추출 -> `ffmpeg` 오디오 추출 -> JSON 출력이다.
-- 구현 코드는 `backend/worker/services/media.py`와 `backend/worker/worker.py`에 있다.
-- 전사, 요약, DB 저장, 잡 오케스트레이션은 아직 계획 단계이다.
+- 현재 동작하는 흐름은 로컬 비디오 -> `ffprobe` 메타데이터 추출 -> `ffmpeg` 오디오 추출 -> (옵션) Whisper 전사 -> JSON 출력이다.
+- 구현 코드는 `backend/worker/services/media.py`, `backend/worker/services/transcription.py`, `backend/worker/worker.py`에 있다.
+- 요약, DB 저장, 잡 오케스트레이션은 아직 계획 단계이다.
 
 ## 현재 흐름
 
-현재 파이프라인은 로컬 비디오 파일을 처리하는 작은 worker 중심 흐름만 구현되어 있다.
+현재 파이프라인은 로컬 비디오 파일을 처리하는 작은 worker 중심 흐름으로 구현되어 있다.
 
 1. `backend/uploads/sample_vid.mp4` 같은 로컬 비디오를 읽는다.
 2. `ffprobe`로 메타데이터를 추출한다.
 3. `16 kHz` 모노 `wav` 오디오를 추출한다.
-4. 결과를 JSON으로 stdout에 출력한다.
+4. `--transcribe` 옵션이 켜진 경우, OpenAI Whisper API로 전사하고 결과를 `.txt`와 `.segments.json`으로 저장한다.
+5. 결과를 JSON으로 stdout에 출력한다.
 
 현재 구현 위치:
 
 - `backend/worker/services/media.py`
+- `backend/worker/services/transcription.py`
 - `backend/worker/worker.py`
 
 ## 입력과 출력
@@ -28,9 +30,10 @@
 
 현재 출력:
 
-- 재생 시간, 코덱, 해상도, 오디오 존재 여부 등의 비디오 메타데이터
-- `backend/uploads/audio` 아래에 저장되는 추출 오디오 파일
-- worker CLI가 출력하는 JSON 결과
+- `backend/uploads/metadata/<video_name>.json`: 재생 시간, 코덱, 해상도, 오디오 존재 여부 등의 비디오 메타데이터
+- `backend/uploads/audio/<video_name>.wav`: 추출된 오디오 파일
+- `backend/uploads/transcripts/<video_name>.txt` + `.segments.json`: 전사 결과 (`--transcribe` 옵션 사용 시)
+- worker CLI가 출력하는 JSON 결과 (위 경로들과 내용을 모두 포함)
 
 ## 현재 단계
 
@@ -42,13 +45,20 @@ worker가 `ffprobe`를 사용해 소스 비디오의 구조화된 메타데이�
 
 worker가 `ffmpeg`를 사용해 전사용으로 적합한 `16 kHz` 모노 `wav` 파일을 생성한다.
 
+### Whisper 전사
+
+`--transcribe` 옵션 사용 시, worker가 OpenAI Whisper API(`whisper-1`)를 호출해 오디오를 전사한다.
+결과는 두 가지 형태로 `backend/uploads/transcripts/` 아래에 저장된다.
+
+- `<video_name>.txt`: 사람이 읽기 쉬운 텍스트
+- `<video_name>.segments.json`: 구간별 시작/종료 타임스탬프와 텍스트
+
 ## 계획된 단계
 
 아래 단계들은 목표 파이프라인에 포함되지만 아직 구현되지 않았다.
 
 - **클라우드 연동 및 asset 등록**: 사용자가 Google Drive, Dropbox 등 기존 클라우드 저장소의 영상을 직접 등록. 영상 파일을 중복 저장하지 않고 위치 정보를 참조하는 방식으로 관리.
 - **분석 잡 생성**: 등록된 asset에 대한 처리 작업을 비동기로 큐에 추가.
-- **transcript 정규화**: 자막 구간을 시작 시간, 종료 시간, 텍스트 단위로 정규화하여 저장.
 - **LLM 요약 및 키워드 생성**: OpenAI API를 활용해 영상 전체 내용을 요약하고 검색에 활용할 키워드를 생성.
 - **데이터베이스 저장**: 메타데이터, 자막, 요약, 키워드를 PostgreSQL에 저장.
 - **검색 기능**: 저장된 자막, 요약, 키워드를 대상으로 키워드 또는 문장 입력으로 관련 구간을 탐색.
