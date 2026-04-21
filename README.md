@@ -9,21 +9,19 @@
 VidSearch는 이 문제를 해결하기 위해, 영상의 음성을 텍스트와 타임스탬프로 변환하고 이를 기반으로 검색과 클립 관리가 가능한 영상 라이브러리 시스템을 구현하는 것을 목표로 한다.
 
 이 프로젝트는 로컬 비디오 처리와 음성 전사를 중심으로 만든 미디어 데이터 파이프라인이다.
-원본 비디오 파일에서 메타데이터를 추출하고, 오디오를 추출한 뒤 Whisper로 전사해 검색 지향 처리에 활용할 수 있는 구조화된 결과를 만드는 흐름에 초점을 둔다.
+원본 비디오 파일에서 메타데이터와 썸네일을 추출하고, 오디오를 추출한 뒤 Whisper로 전사해 검색 지향 처리에 활용할 수 있는 구조화된 결과를 만드는 흐름에 초점을 둔다.
 
 현재 버전의 프로젝트는 다음에 집중한다.
 
 - Python 기반 로컬 비디오 처리
 - `ffprobe` 기반 메타데이터 추출
-- `ffmpeg` 기반 오디오 추출
+- `ffmpeg` 기반 오디오 추출 및 썸네일 추출 (5초 시점)
 - OpenAI Whisper API 기반 음성 전사 및 구간별 타임스탬프 저장
-- 현재 파이프라인 구간을 실행할 수 있는 작은 worker CLI
-- 시작점 수준의 최소 FastAPI 앱
-- 이후 UI 계층을 위한 최소 `React + Vite` 프론트엔드 스캐폴드
-- 현재 파이프라인과 목표 아키텍처 문서화
+- 비동기 처리를 지원하는 worker 파이프라인 및 CLI 엔트리포인트
+- 영상 업로드 및 분석 상태 폴링을 지원하는 FastAPI 앱
+- 업로드, 분석 진행, 라이브러리, 검색, 상세 모달을 갖춘 React + Vite 프론트엔드
 
 **이 프로젝트는 현재 진행 중이다.**
-**현재 구현에는 메타데이터 추출, 오디오 추출, Whisper 전사가 가능한 실행형 worker 파이프라인과 관련 문서가 포함되어 있다.**
 
 ---
 
@@ -40,117 +38,102 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - 로컬 비디오 파일을 읽는 worker 중심 파이프라인 구현
 - `ffprobe`를 사용한 구조화된 비디오 메타데이터 추출
 - `ffmpeg`를 사용한 `16 kHz` 모노 `wav` 오디오 추출
+- `ffmpeg`를 사용한 썸네일 이미지 추출 (5초 시점 jpg)
 - OpenAI Whisper API를 사용한 음성 전사 및 구간별 타임스탬프 저장 (`.txt` + `.segments.json`)
-- 현재 파이프라인을 실행하고 JSON 결과를 출력하는 CLI 엔트리포인트 추가
-- 초기 API 시작점으로 최소 FastAPI 앱 추가
-- 현재 파이프라인과 목표 아키텍처 문서화
-- `docs/en` 아래 영문 문서 추가
+- async 함수 기반 worker 파이프라인 리팩터링 (CLI 래퍼 유지)
+- `POST /videos/analyze` — 파일 업로드 및 백그라운드 분석 시작
+- `GET /videos/{video_id}/status` — 분석 상태 폴링
+- `GET /images/{filename}` — 썸네일 정적 파일 서빙
+- CORS 설정 (`http://localhost:5173`)
+- 영상 업로드 및 분석 진행률 표시 프론트엔드 구현
+- 분석 완료 영상 라이브러리 및 전사 내용 검색 구현
+- 영상 상세 모달 (세그먼트 타임스탬프, 메타데이터, 전체 텍스트, 썸네일) 구현
+- `make dev` / `make install` 포함 Makefile 정비
 
 ---
 
 ## 파이프라인 흐름
 
-> 로컬 비디오 파일
+> 로컬 비디오 파일 (업로드)
 > -> `ffprobe` 메타데이터 추출
+> -> `ffmpeg` 썸네일 추출 (5초 시점)
 > -> `ffmpeg` 오디오 추출
-> -> (옵션) Whisper 전사 → `.txt` + `.segments.json` 저장
-> -> JSON 출력
+> -> Whisper 전사 → `.txt` + `.segments.json` 저장
+> -> API 응답 (thumbnail_url, segments, metadata)
 > -> 이후 요약 / 검색 단계로 확장 예정
-
-현재 실행 전략:
-
-- 현재 worker는 한 번 실행할 때 로컬 비디오 파일 하나를 처리한다.
-- 메타데이터는 실행할 때마다 소스 파일에서 직접 추출한다.
-- 오디오 출력도 실행할 때마다 다시 생성한다.
-- 전사는 `--transcribe` 옵션으로 선택적으로 실행하며, 결과를 파일로 저장한다.
-- 요약, DB 저장 같은 이후 단계는 계획되어 있지만 아직 구현되지 않았다.
 
 ---
 
 ## 현재 시스템 설계
 
-이 프로젝트는 전체 ingestion 및 retrieval 계층을 붙이기 전에, 먼저 작은 worker 중심 파이프라인을 만드는 방향으로 설계했다.
+**Worker 파이프라인**
 
-현재 설계 결정:
+- `analyze_video()` async 함수가 메타데이터 추출 → 썸네일 추출 → 오디오 추출 → 전사를 순서대로 수행한다.
+- blocking I/O는 `run_in_executor`로 감싸 이벤트 루프를 블로킹하지 않는다.
+- CLI 실행 시 `main()`이 `asyncio.run()`으로 해당 함수를 호출하는 래퍼 역할을 한다.
 
-**Worker 우선 구현**
+**API 서버**
 
-- 현재 실행 가능한 범위는 데이터베이스나 잡 오케스트레이션보다 미디어 처리에 집중한다.
+- `POST /videos/analyze`는 파일을 받아 즉시 `video_id`를 반환하고, `BackgroundTasks`로 분석을 비동기 실행한다.
+- 분석 상태는 메모리 딕셔너리(`video_store`)에 저장된다. 서버 재시작 시 초기화된다.
+- 썸네일은 `backend/uploads/images/`에 저장되고 `/images/{filename}` 경로로 서빙된다.
 
-**로컬 파일 입력**
+**프론트엔드**
 
-- 현재 파이프라인은 `backend/uploads` 아래의 로컬 파일에서 시작한다.
-
-**구조화된 메타데이터 추출**
-
-- 비디오 메타데이터를 이후 저장에 활용할 수 있는 정규화된 JSON 형태로 수집한다.
-
-**전사용 오디오 출력**
-
-- 이후 speech-to-text 단계에서 재사용할 수 있도록 `16 kHz` 모노 `wav` 형태로 오디오를 추출한다.
-
-**현재 상태와 목표 상태를 분리한 문서**
-
-- 문서에서 이미 구현된 내용과 다음 단계 목표를 분리해 설명한다.
+- 업로드 후 2초 간격으로 `/videos/{video_id}/status`를 폴링한다.
+- 완료 시 영상 라이브러리에 썸네일과 함께 카드가 추가된다.
+- 전사 내용 및 파일명으로 검색이 가능하다.
 
 ---
 
 ## 프로젝트 구조
 
-- `backend/worker/worker.py`: 현재 미디어 파이프라인용 CLI 엔트리포인트
-- `backend/worker/services/media.py`: 메타데이터 추출 및 오디오 변환 로직
+- `backend/worker/worker.py`: async 파이프라인 함수 및 CLI 엔트리포인트
+- `backend/worker/services/media.py`: 메타데이터 추출, 오디오 변환, 썸네일 추출 로직
 - `backend/worker/services/transcription.py`: OpenAI Whisper 전사 로직
-- `backend/api/main.py`: 최소 FastAPI 앱
+- `backend/api/main.py`: FastAPI 앱 (업로드, 상태 폴링, 썸네일 서빙)
 - `backend/uploads/videos/`: 입력 비디오 파일 위치
 - `backend/uploads/audio/`: 추출된 오디오 출력 위치
 - `backend/uploads/metadata/`: 추출된 메타데이터 JSON 출력 위치
 - `backend/uploads/transcripts/`: 전사 결과 출력 위치
+- `backend/uploads/images/`: 추출된 썸네일 이미지 출력 위치
 - `backend/requirements.txt`: backend Python 의존성
-- `frontend/`: 최소 `React + Vite` 프론트엔드 스캐폴드
+- `frontend/`: React + Vite 프론트엔드
+- `docs/api.md`: API 명세
 - `docs/pipeline.md`: 현재 파이프라인 개요 (한국어)
 - `docs/architecture.md`: 현재 상태와 목표 아키텍처 개요 (한국어)
-- `docs/en/pipeline_en.md`: 파이프라인 개요 (영문)
-- `docs/en/architecture_en.md`: 아키텍처 개요 (영문)
-
----
-
-## 주요 학습 포인트
-
-- 오래 걸리는 미디어 처리를 API 요청 경로와 분리해야 하는 이유
-- 현재 구현 상태와 목표 아키텍처를 분리해 문서화해야 하는 이유
-- 미디어 파이프라인 초기에 전사용 오디오 포맷을 맞춰두는 이유
+- `docs/en/`: 영문 문서
 
 ---
 
 ## 한계
 
 - 현재 파이프라인은 로컬 파일 입력만 지원한다.
-- 데이터베이스 저장이 아직 없다.
-- 잡 큐나 비동기 오케스트레이션이 아직 없다.
+- 데이터베이스 저장이 아직 없다. (서버 재시작 시 분석 결과 초기화)
 - LLM 요약 및 키워드 생성이 아직 구현되지 않았다.
-- FastAPI 앱은 아직 최소 시작점 수준이다.
-- 프론트엔드는 `React + Vite` 기반의 최소 스캐폴드만 두었고 현재 핵심 워크플로우에는 포함되지 않는다.
+- 검색은 클라이언트 사이드 필터링이며 백엔드 검색 API는 미구현이다.
 
 ---
 
 ## 향후 개선 방향
 
 - 구조화된 결과를 저장할 영속 저장소 추가
-- 잡 상태 추적 및 비동기 실행 추가
 - LLM 요약 및 키워드 생성 추가
+- 백엔드 기반 전사 내용 검색 API 구현
 - 로컬 파일 외에 클라우드 기반 미디어 소스 지원
-- backend 파이프라인이 더 정리되면 `React + Vite` 프론트엔드 확장
-- backend 파이프라인이 더 정리될 때까지 프론트엔드는 최소 수준으로 유지
+- 클립 저장 및 조회 기능 구현
 
 ---
 
 ## 실행 방법
 
-### 1. backend 의존성 설치
+### 1. 의존성 설치
 
 ```bash
-pip install -r backend/requirements.txt
+make install
 ```
+
+backend Python 패키지와 frontend Node 패키지를 한 번에 설치한다.
 
 ### 2. 시스템 도구 설치 확인
 
@@ -161,33 +144,33 @@ worker는 아래 도구에 의존한다.
 
 두 바이너리 모두 `PATH`에서 실행 가능해야 한다.
 
-### 3. worker 파이프라인 실행
+### 3. 환경변수 설정
 
-```bash
-python -m backend.worker.worker
+`.env` 파일을 생성하고 OpenAI API 키를 설정한다.
+
+```
+OPENAI_API_KEY=sk-...
 ```
 
-이 명령은 다음을 수행한다.
-
-- 기본값으로 `backend/uploads/videos/sample_vid.mp4`를 읽는다.
-- 비디오 메타데이터를 추출하고 `backend/uploads/metadata/sample_vid.json`으로 저장한다.
-- `backend/uploads/audio/sample_vid.wav`를 생성한다.
-- 현재 결과를 JSON으로 출력한다.
-
-### Makefile로 실행 (권장)
+### 4. 개발 서버 실행
 
 ```bash
-make run-sample_vid.mp4               # 메타데이터 + 오디오 추출
-make transcribe-sample_vid.mp4        # + 전사 (기본 영어)
-make transcribe-sample_vid.mp4 LANG=ko  # + 전사 (한국어)
-make api                              # API 서버 실행
+make dev
+```
+
+백엔드(`localhost:8000`)와 프론트엔드(`localhost:5173`)를 동시에 실행한다.
+
+### 5. Worker CLI 실행 (선택)
+
+```bash
+make run-sample_vid.mp4                    # 메타데이터 + 오디오 + 썸네일 추출
+make transcribe-sample_vid.mp4             # + 전사 (기본 영어)
+make transcribe-sample_vid.mp4 LANGUAGE=ko # + 전사 (한국어)
 ```
 
 영상 파일은 `backend/uploads/videos/` 아래에 두면 된다.
 
 ### 직접 실행
-
-다른 입력 파일도 직접 전달할 수 있다.
 
 ```bash
 python -m backend.worker.worker backend/uploads/videos/video.mp4
@@ -195,25 +178,9 @@ python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe
 python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --language ko
 ```
 
-현재 파이프라인은 구간별 타임스탬프를 저장하기 때문에 기본 전사 모델로 `whisper-1`을 사용한다.
-
 전사 결과는 아래 경로에 저장된다.
 
 - 전사 텍스트: `backend/uploads/transcripts/txt/<video_name>.txt`
 - 구간별 타임스탬프: `backend/uploads/transcripts/segments/<video_name>.segments.json`
-
-### 4. API 서버 실행
-
-```bash
-make api
-```
-
-현재 참고:
-
-- API는 아직 최소 루트 엔드포인트만 제공한다.
-
-### 5. 참고 사항
-
-- 저장소에는 `frontend/` 아래 최소 `React + Vite` 프론트엔드 스캐폴드도 포함되어 있지만, 현재 핵심 파이프라인 흐름에는 포함되지 않는다.
 
 ---

@@ -12,9 +12,10 @@
 
 1. `backend/uploads/videos/sample_vid.mp4` 같은 로컬 비디오를 읽는다.
 2. `ffprobe`로 메타데이터를 추출한다.
-3. `16 kHz` 모노 `wav` 오디오를 추출한다.
-4. `--transcribe` 옵션이 켜진 경우, OpenAI Whisper API로 전사하고 결과를 `.txt`와 `.segments.json`으로 저장한다.
-5. 결과를 JSON으로 stdout에 출력한다.
+3. `ffmpeg`로 썸네일 이미지를 추출한다 (5초 시점 jpg, `backend/uploads/images/`에 저장).
+4. `16 kHz` 모노 `wav` 오디오를 추출한다.
+5. `--transcribe` 옵션이 켜진 경우, OpenAI Whisper API로 전사하고 결과를 `.txt`와 `.segments.json`으로 저장한다.
+6. 결과를 JSON으로 stdout에 출력한다.
 
 현재 구현 위치:
 
@@ -32,6 +33,7 @@
 
 - `backend/uploads/metadata/<video_name>.json`: 재생 시간, 코덱, 해상도, 오디오 존재 여부 등의 비디오 메타데이터
 - `backend/uploads/audio/<video_name>.wav`: 추출된 오디오 파일
+- `backend/uploads/images/<video_name>.jpg`: 추출된 썸네일 이미지 (5초 시점)
 - `backend/uploads/transcripts/txt/<video_name>.txt`: 전사 텍스트 (`--transcribe` 옵션 사용 시)
 - `backend/uploads/transcripts/segments/<video_name>.segments.json`: 구간별 타임스탬프 (`--transcribe` 옵션 사용 시)
 - worker CLI가 출력하는 JSON 결과 (위 경로들과 내용을 모두 포함)
