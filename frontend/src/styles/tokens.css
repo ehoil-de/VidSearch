@@ -1,0 +1,40 @@
+/* 디자인 토큰 — 원시 값. 여기만 수정하면 전체 테마에 반영됩니다. */
+
+/* Font */
+:root {
+  --token-font-sans: 'Pretendard', system-ui, sans-serif;
+}
+
+/* Colors */
+:root {
+  /* Blue palette */
+  --token-blue-50:  #f0f4f8;
+  --token-blue-100: #e8eef6;
+  --token-blue-200: #dde6f2;
+  --token-blue-300: #b3cde8;
+  --token-blue-400: #42A5F5;
+  --token-blue-600: #1565C0;
+  --token-blue-700: #0d47a1;
+
+  /* Neutral palette */
+  --token-neutral-50:  #f8fafc;
+  --token-neutral-100: #f1f5f9;
+  --token-neutral-200: #eef2f8;
+  --token-neutral-400: #94a3b8;
+  --token-neutral-500: #64748b;
+  --token-neutral-900: #1e293b;
+
+  /* Dark palette */
+  --token-dark-50:  #1f1f28;
+  --token-dark-100: #1a1a22;
+  --token-dark-200: #13131a;
+  --token-dark-300: #2a2a35;
+  --token-dark-900: #0a0a0f;
+
+  /* Semantic */
+  --token-white:       #ffffff;
+  --token-foreground-dark: #f5f5f7;
+  --token-muted-dark:  #9090a0;
+  --token-red:         #ef4444;
+  --token-red-dark:    #ff4444;
+}

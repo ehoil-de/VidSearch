@@ -1,0 +1,39 @@
+export type AnalysisStatus =
+  | 'uploading'
+  | 'extracting'
+  | 'transcribing'
+  | 'completed'
+  | 'error';
+
+export interface Segment {
+  id: number;
+  start: number; // seconds
+  end: number;   // seconds
+  text: string;
+}
+
+export interface VideoMetadata {
+  duration?: number;
+  codec?: string;
+  width?: number;
+  height?: number;
+  has_audio?: boolean;
+  source_path?: string;
+}
+
+export interface VideoResult {
+  text: string;
+  segments: Segment[];
+  thumbnail_url?: string;
+  metadata: VideoMetadata;
+}
+
+export interface Video {
+  id: string;          // server-side job ID
+  filename: string;
+  fileSize: number;
+  status: AnalysisStatus;
+  progress: number;
+  error?: string;
+  result?: VideoResult;
+}

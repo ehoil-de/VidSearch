@@ -1,0 +1,133 @@
+@import "./tokens.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* 라이트 테마 (기본) */
+:root {
+  --font-size: 16px;
+  --background:         var(--token-blue-50);
+  --foreground:         var(--token-neutral-900);
+  --card:               var(--token-white);
+  --card-foreground:    var(--token-neutral-900);
+  --popover:            var(--token-neutral-50);
+  --popover-foreground: var(--token-neutral-900);
+  --primary:            var(--token-blue-600);
+  --primary-foreground: var(--token-white);
+  --secondary:          var(--token-blue-200);
+  --secondary-foreground: var(--token-neutral-900);
+  --muted:              var(--token-blue-100);
+  --muted-foreground:   var(--token-neutral-500);
+  --accent:             var(--token-blue-600);
+  --accent-foreground:  var(--token-white);
+  --destructive:        var(--token-red);
+  --destructive-foreground: var(--token-white);
+  --border:             rgba(30, 41, 59, 0.1);
+  --input:              transparent;
+  --input-background:   var(--token-neutral-200);
+  --font-weight-medium: 500;
+  --font-weight-normal: 400;
+  --ring:               var(--token-blue-600);
+  --radius:             0.5rem;
+  --sidebar:            var(--token-blue-100);
+  --sidebar-foreground: var(--token-neutral-900);
+  --sidebar-primary:    var(--token-blue-600);
+  --sidebar-primary-foreground: var(--token-white);
+  --sidebar-accent:     var(--token-blue-200);
+  --sidebar-accent-foreground: var(--token-neutral-900);
+  --sidebar-border:     rgba(30, 41, 59, 0.08);
+  --sidebar-ring:       var(--token-blue-600);
+}
+
+/* 다크 테마 */
+.dark {
+  --background:         var(--token-dark-900);
+  --foreground:         var(--token-foreground-dark);
+  --card:               var(--token-dark-200);
+  --card-foreground:    var(--token-foreground-dark);
+  --popover:            var(--token-dark-100);
+  --popover-foreground: var(--token-foreground-dark);
+  --primary:            var(--token-blue-400);
+  --primary-foreground: var(--token-dark-900);
+  --secondary:          var(--token-dark-300);
+  --secondary-foreground: var(--token-foreground-dark);
+  --muted:              var(--token-dark-50);
+  --muted-foreground:   var(--token-muted-dark);
+  --accent:             var(--token-blue-400);
+  --accent-foreground:  var(--token-dark-900);
+  --destructive:        var(--token-red-dark);
+  --destructive-foreground: var(--token-white);
+  --border:             rgba(255, 255, 255, 0.1);
+  --input:              transparent;
+  --input-background:   var(--token-dark-100);
+  --ring:               var(--token-blue-400);
+  --sidebar:            var(--token-dark-200);
+  --sidebar-foreground: var(--token-foreground-dark);
+  --sidebar-primary:    var(--token-blue-400);
+  --sidebar-primary-foreground: var(--token-dark-900);
+  --sidebar-accent:     var(--token-dark-50);
+  --sidebar-accent-foreground: var(--token-foreground-dark);
+  --sidebar-border:     rgba(255, 255, 255, 0.08);
+  --sidebar-ring:       var(--token-blue-400);
+}
+
+@theme inline {
+  --color-background:         var(--background);
+  --color-foreground:         var(--foreground);
+  --color-card:               var(--card);
+  --color-card-foreground:    var(--card-foreground);
+  --color-popover:            var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary:            var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary:          var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted:              var(--muted);
+  --color-muted-foreground:   var(--muted-foreground);
+  --color-accent:             var(--accent);
+  --color-accent-foreground:  var(--accent-foreground);
+  --color-destructive:        var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border:             var(--border);
+  --color-input:              var(--input);
+  --color-input-background:   var(--input-background);
+  --color-ring:               var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--token-font-sans);
+  }
+  html {
+    font-size: var(--font-size);
+  }
+  h1 { font-size: var(--text-2xl); font-weight: var(--font-weight-medium); line-height: 1.5; }
+  h2 { font-size: var(--text-xl); font-weight: var(--font-weight-medium); line-height: 1.5; }
+  h3 { font-size: var(--text-lg); font-weight: var(--font-weight-medium); line-height: 1.5; }
+  button { font-size: var(--text-base); font-weight: var(--font-weight-medium); line-height: 1.5; }
+  input { font-size: var(--text-base); font-weight: var(--font-weight-normal); line-height: 1.5; }
+}
+
+@layer utilities {
+  @keyframes shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+  }
+  @keyframes glow {
+    0%, 100% { box-shadow: 0 0 20px rgba(21, 101, 192, 0.2); }
+    50% { box-shadow: 0 0 40px rgba(21, 101, 192, 0.35); }
+  }
+  .animate-shimmer {
+    background: linear-gradient(90deg, transparent 0%, rgba(21, 101, 192, 0.08) 50%, transparent 100%);
+    background-size: 200% 100%;
+    animation: shimmer 3s infinite;
+  }
+  .animate-glow { animation: glow 2s infinite; }
+}
