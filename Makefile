@@ -4,16 +4,34 @@ VIDEOS = backend/uploads/videos
 
 LANGUAGE ?= en
 
-run-%:
-	$(WORKER) $(VIDEOS)/$*
+# ── 개발 서버 ──────────────────────────────────────────
+dev:  ## 백엔드 + 프론트엔드 동시 실행
+	$(MAKE) -j2 api frontend
 
-transcribe-%:
-	$(WORKER) $(VIDEOS)/$* --transcribe --language $(LANGUAGE)
-
-api:
+api:  ## FastAPI 서버 실행 (port 8000)
 	backend/.venv/bin/uvicorn backend.api.main:app --reload
 
- # make run-sample_vid.mp4                    메타데이터 + 오디오 추출
- # make transcribe-sample_vid.mp4             + 전사 (기본 영어)
- # make transcribe-sample_vid.mp4 LANGUAGE=ko + 전사 (한국어)
- # make api                                   FastAPI 서버 실행
+frontend:  ## Vite 개발 서버 실행 (port 5173)
+	cd frontend && npm run dev
+
+# ── 의존성 설치 ────────────────────────────────────────
+install: install-backend install-frontend  ## 전체 의존성 설치
+
+install-backend:  ## Python 패키지 설치
+	cd backend && python -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+install-frontend:  ## Node 패키지 설치
+	cd frontend && npm install
+
+# ── Worker CLI ─────────────────────────────────────────
+run-%:  ## 메타데이터 + 오디오 추출  예: make run-sample_vid.mp4
+	$(WORKER) $(VIDEOS)/$*
+
+transcribe-%:  ## 전사 포함 실행  예: make transcribe-sample_vid.mp4 LANGUAGE=ko
+	$(WORKER) $(VIDEOS)/$* --transcribe --language $(LANGUAGE)
+
+# ── 도움말 ────────────────────────────────────────────
+help:  ## 사용 가능한 명령어 출력
+	@grep -E '^[a-zA-Z_%\-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-30s %s\n", $$1, $$2}'
+
+.PHONY: dev api frontend install install-backend install-frontend help
