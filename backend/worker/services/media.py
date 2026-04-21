@@ -124,6 +124,58 @@ def extract_audio(
 
 
 # ==========================================
+# 함수명: extract_thumbnail
+# 인자:
+# - video_path: 썸네일을 추출할 원본 비디오 파일 경로
+# - output_dir: 추출된 이미지를 저장할 폴더 경로
+# - offset_seconds: 썸네일을 추출할 시점 (기본 5초)
+# 반환값: 생성된 jpg 파일 경로(Path)
+# 작동 방식:
+# - ffmpeg로 지정 시점의 프레임 1장을 jpg로 저장한다.
+# - 영상 길이가 offset_seconds보다 짧으면 0초 시점을 사용한다.
+# 작성자: 정태인
+# 작성일: 2026-04-21
+# ==========================================
+def extract_thumbnail(
+    video_path: str | Path,
+    output_dir: str | Path,
+    *,
+    offset_seconds: int = 5,
+) -> Path:
+    source = Path(video_path).expanduser().resolve()
+    if not source.exists():
+        raise FileNotFoundError(f"Video file not found: {source}")
+
+    target_dir = Path(output_dir).expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    output_path = target_dir / f"{source.stem}.jpg"
+
+    # 영상 길이를 확인해 offset이 초과하면 0초로 대체한다.
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", str(source)],
+        capture_output=True, text=True,
+    )
+    try:
+        duration = float(probe.stdout.strip())
+        offset = min(offset_seconds, max(0, int(duration) - 1))
+    except ValueError:
+        offset = 0
+
+    command = [
+        "ffmpeg", "-y",
+        "-ss", str(offset),
+        "-i", str(source),
+        "-vframes", "1",
+        "-q:v", "2",
+        str(output_path),
+    ]
+
+    subprocess.run(command, capture_output=True, text=True, check=True)
+    return output_path
+
+
+# ==========================================
 # 함수명: _to_int
 # 인자:
 # - value: 정수로 바꿀 후보 값
