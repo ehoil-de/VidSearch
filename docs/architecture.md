@@ -2,22 +2,19 @@
 
 ## TL;DR
 
-- 현재 시스템은 완성된 end-to-end 제품이라기보다 로컬 worker 파이프라인에 가깝다.
-- 실제로 구현된 백엔드 흐름은 로컬 비디오에 대해 `ffprobe`, `ffmpeg`, Whisper 전사를 실행하는 부분이다.
-- API 업로드, DB 저장, 비동기 잡, 검색은 목표 아키텍처이다.
+- 현재 시스템은 FastAPI 기반 업로드 API와 worker 파이프라인이 연결된 구조다.
+- 영상 업로드 → 썸네일/오디오 추출 → Whisper 전사까지 end-to-end로 동작한다.
+- 분석 결과는 현재 메모리에 저장되며, PostgreSQL 전환이 다음 단계다.
 
 ## 현재 상태
 
-지금 VidSearch에는 백엔드 기준으로 두 가지 구체적인 구성요소가 있다.
+구현된 구성요소:
 
-- `backend/api/main.py`의 최소 FastAPI 앱
-- 로컬 비디오를 읽고 메타데이터와 오디오를 추출한 뒤 JSON을 출력하는 worker CLI
-
-구현된 worker 코드:
-
-- `backend/worker/services/media.py`
-- `backend/worker/services/transcription.py`
-- `backend/worker/worker.py`
+- `backend/api/main.py` — 업로드, 분석 상태 폴링, 썸네일 서빙 API
+- `backend/worker/worker.py` — async 파이프라인 함수 및 CLI 엔트리포인트
+- `backend/worker/services/media.py` — 메타데이터 추출, 오디오 추출, 썸네일 추출
+- `backend/worker/services/transcription.py` — Whisper 전사
+- `frontend/` — 업로드, 분석 진행, 라이브러리, 검색, 상세 모달
 
 현재 아직 없는 것:
 
@@ -25,6 +22,7 @@
 - LLM 요약 및 키워드 생성
 - 백엔드 기반 검색 API
 - 클립 저장 및 공유 기능
+- 클라우드 저장소 연동
 
 ## 목표 아키텍처
 
@@ -48,48 +46,104 @@
 
 목표 end-to-end 흐름은 다음과 같다.
 
-1. 사용자가 비디오를 업로드하거나 클라우드 저장소 참조를 등록한다.
+1. 사용자가 영상을 업로드하거나 클라우드 저장소 참조를 등록한다.
 2. API가 소스 위치를 등록하고 작업 항목을 만든다.
-3. Worker가 메타데이터와 오디오를 추출한다.
+3. Worker가 메타데이터, 썸네일, 오디오를 추출한다.
 4. Worker가 전사, 요약, 키워드를 생성한다.
 5. 시스템이 구조화된 결과를 데이터베이스에 저장한다.
 6. Frontend가 이를 검색과 타임스탬프 탐색, 클립 저장 및 공유에 사용한다.
 
-## 데이터베이스 설계 방향
+## 데이터베이스 설계
 
-PostgreSQL을 사용하며, 주요 테이블은 다음과 같이 구성한다.
+PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 
-- **users**: 사용자 정보
-- **videos**: 영상 메타데이터 및 클라우드 저장소 위치 참조
-- **subtitles**: 자막 구간별 시작 시간, 종료 시간, 텍스트
-- **clips**: 원본 영상의 시작/종료 timestamp를 참조하는 클립 정보 (파일 중복 저장 없음)
-- **summaries**: LLM 기반 요약 및 키워드
+### 테이블 구조
 
-하나의 영상은 여러 자막 구간과 클립을 가질 수 있으며, 자막 데이터가 검색과 클립의 핵심 기반이 된다.
+**videos**
+
+| 컬럼 | 타입 | 설명 |
+|------|------|------|
+| id | UUID PK | 고유 식별자 |
+| filename | TEXT | 원본 파일명 |
+| file_size | BIGINT | 파일 크기 (bytes) |
+| status | TEXT | uploading / extracting / transcribing / completed / error |
+| error | TEXT | 에러 메시지 |
+| language | TEXT | 전사 언어 (업로드 시 입력) |
+| prompt | TEXT | 전사 힌트 (업로드 시 입력) |
+| full_text | TEXT | 전체 전사 텍스트 |
+| thumbnail_url | TEXT | 썸네일 경로 |
+| source_path | TEXT | 로컬 원본 경로 (참조용) |
+| source_url | TEXT | 클라우드 URL (나중에) |
+| source_cloud | TEXT | 클라우드 종류 (google_drive / dropbox / s3 등, 나중에) |
+| duration | FLOAT | 재생 시간 (초) |
+| codec | TEXT | 비디오 코덱 |
+| width | INT | 해상도 가로 |
+| height | INT | 해상도 세로 |
+| has_audio | BOOL | 오디오 트랙 존재 여부 |
+| created_at | TIMESTAMP | 생성 시각 |
+| updated_at | TIMESTAMP | 수정 시각 |
+
+- `source_cloud IS NULL` 이면 로컬 업로드, 값이 있으면 클라우드 소스
+
+**segments** (videos 1:N, ON DELETE CASCADE)
+
+| 컬럼 | 타입 | 설명 |
+|------|------|------|
+| id | UUID PK | 고유 식별자 |
+| video_id | UUID FK | videos.id 참조 |
+| index | INT | 구간 순서 |
+| start | FLOAT | 시작 시각 (초) |
+| end | FLOAT | 종료 시각 (초) |
+| text | TEXT | 구간 전사 텍스트 |
+
+- 백엔드 검색 API의 핵심 기반
+- 추후 pgvector 도입 시 `embedding vector(1536)` 컬럼 추가 예정
+
+**summaries** (videos 1:1, ON DELETE CASCADE)
+
+| 컬럼 | 타입 | 설명 |
+|------|------|------|
+| id | UUID PK | 고유 식별자 |
+| video_id | UUID FK | videos.id 참조 |
+| summary | TEXT | LLM 생성 요약 |
+| keywords | TEXT[] | LLM 생성 키워드 목록 |
+| created_at | TIMESTAMP | 생성 시각 |
+
+**clips** (videos 1:N, ON DELETE CASCADE)
+
+| 컬럼 | 타입 | 설명 |
+|------|------|------|
+| id | UUID PK | 고유 식별자 |
+| video_id | UUID FK | videos.id 참조 |
+| start | FLOAT | 클립 시작 시각 (초) |
+| end | FLOAT | 클립 종료 시각 (초) |
+| created_at | TIMESTAMP | 생성 시각 |
+
+- 실제 파일을 저장하지 않고 원본 영상의 타임스탬프 구간만 참조
+
+### 확장 계획
+
+- **users 테이블**: 로그인 기능 추가 시 `videos`에 `user_id FK` 컬럼 추가
+- **pgvector**: `segments`에 `embedding vector(1536)` 컬럼 추가로 의미 기반 검색 지원
 
 ## 검색 및 클립 설계 방향
 
-검색은 저장된 자막, 요약, 키워드를 대상으로 사용자가 입력한 키워드 또는 문장과 매칭하는 방식으로 동작한다.
-검색 결과는 해당 텍스트가 존재하는 자막 구간의 timestamp와 연결되며, 사용자는 원하는 구간을 클립으로 저장하거나 공유할 수 있다.
-클립은 실제 파일을 별도로 저장하지 않고 원본 영상의 위치 정보와 시작/종료 timestamp만 참조하는 구조로 저장 효율을 높인다.
+검색은 `segments` 테이블을 대상으로 키워드 매칭 또는 벡터 유사도로 동작한다.
+검색 결과는 해당 구간의 타임스탬프와 연결되며, 사용자는 원하는 구간을 클립으로 저장할 수 있다.
+클립은 실제 파일을 저장하지 않고 원본 영상의 위치 정보와 시작/종료 타임스탬프만 참조한다.
 
-## 설계 방향
-
-핵심 설계 원칙은 두 가지이다.
+## 설계 원칙
 
 - 오래 걸리는 미디어 처리는 API 요청 경로 밖으로 분리한다.
 - asset 식별자는 실제 저장 방식과 분리한다.
 
-이렇게 하면 API 응답성을 유지할 수 있고, 초기에는 로컬 파일을 쓰더라도 이후 클라우드 저장소로 확장하기 쉬워진다.
-
 ## 다음 단계
 
-가까운 우선순위는 다음과 같습니다.
-
-- PostgreSQL 데이터베이스 저장 추가
-- 잡 상태 추적 추가
-- end-to-end 비동기 처리
+- PostgreSQL + SQLAlchemy + Alembic 설정
+- `video_store` 메모리 딕셔너리 → DB 교체
+- `DELETE /videos/{video_id}` 구현
+- 업로드 전 언어/메모 입력 모달 구현
 - LLM 요약 및 키워드 생성
-- 키워드 기반 검색 기능
+- 백엔드 기반 세그먼트 검색 API
 - 클립 저장 및 공유 기능
 - 클라우드 저장소 연동
