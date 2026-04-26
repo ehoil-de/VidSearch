@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { VideoUpload } from "./components/VideoUpload";
 import { AnalysisSidebar } from "./components/AnalysisSidebar";
 import { VideoDetailModal } from "./components/VideoDetailModal";
@@ -26,6 +26,23 @@ export default function App() {
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const pollingRefs = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+
+  useEffect(() => {
+    fetch(`${API_BASE}/videos`)
+      .then(res => res.json())
+      .then((data: Array<{video_id: string; filename: string; file_size: number; status: string; result: Video['result']}>) => {
+        const loaded: Video[] = data.map(v => ({
+          id: v.video_id,
+          filename: v.filename,
+          fileSize: v.file_size,
+          status: 'completed',
+          progress: 100,
+          result: v.result,
+        }));
+        setVideos(loaded);
+      })
+      .catch(() => {});
+  }, []);
 
   const updateVideo = useCallback((id: string, patch: Partial<Video>) => {
     setVideos(prev => prev.map(v => v.id === id ? { ...v, ...patch } : v));
@@ -104,6 +121,12 @@ export default function App() {
     }
   }, [startPolling]);
 
+  const handleVideoDelete = useCallback(async (video: Video, e: React.MouseEvent) => {
+    e.stopPropagation();
+    await fetch(`${API_BASE}/videos/${video.id}`, { method: 'DELETE' });
+    setVideos(prev => prev.filter(v => v.id !== video.id));
+  }, []);
+
   const handleVideoClick = useCallback((video: Video) => {
     if (video.status === 'completed') {
       setSelectedVideo(video);
@@ -148,7 +171,7 @@ export default function App() {
             animate={{ opacity: 1 }}
             transition={{ delay: 0.2 }}
           >
-            <VideoLibrary videos={videos} onVideoClick={handleVideoClick} searchQuery={searchQuery} />
+            <VideoLibrary videos={videos} onVideoClick={handleVideoClick} onVideoDelete={handleVideoDelete} searchQuery={searchQuery} />
           </motion.div>
         </main>
 

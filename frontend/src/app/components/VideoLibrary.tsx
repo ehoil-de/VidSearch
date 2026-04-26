@@ -1,10 +1,11 @@
 import type { Video } from "../types";
-import { Play, Search } from "lucide-react";
+import { Play, Search, Trash2 } from "lucide-react";
 import { motion } from "motion/react";
 
 interface VideoLibraryProps {
   videos: Video[];
   onVideoClick: (video: Video) => void;
+  onVideoDelete: (video: Video, e: React.MouseEvent) => void;
   searchQuery: string;
 }
 
@@ -24,7 +25,7 @@ function formatFileSize(bytes: number): string {
   return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
 }
 
-export function VideoLibrary({ videos, onVideoClick, searchQuery }: VideoLibraryProps) {
+export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery }: VideoLibraryProps) {
 
   const completedVideos = videos.filter(v => v.status === 'completed');
 
@@ -96,9 +97,17 @@ export function VideoLibrary({ videos, onVideoClick, searchQuery }: VideoLibrary
                 </div>
 
                 <div className="p-4">
-                  <h3 className="mb-2 truncate group-hover:text-primary transition-colors">
-                    {video.filename}
-                  </h3>
+                  <div className="flex items-start justify-between gap-2 mb-2">
+                    <h3 className="truncate group-hover:text-primary transition-colors flex-1">
+                      {video.filename}
+                    </h3>
+                    <button
+                      onClick={(e) => onVideoDelete(video, e)}
+                      className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-red-100 transition-colors text-muted-foreground hover:text-red-500 opacity-0 group-hover:opacity-100"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
 
                   {/* 검색 매칭 세그먼트 표시 */}
                   {matched ? (
