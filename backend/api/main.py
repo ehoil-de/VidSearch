@@ -155,6 +155,48 @@ async def post_analyze_video(
 # 작성자: 정태인
 # 작성일: 2026-04-27
 # ==========================================
+@app.get("/videos/{video_id}/status")
+async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        vid_uuid = uuid.UUID(video_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
+
+    video = await db.get(Video, vid_uuid)
+    if not video:
+        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
+
+    if video.status == "completed":
+        segments = (await db.execute(
+            select(Segment).where(Segment.video_id == vid_uuid).order_by(Segment.index)
+        )).scalars().all()
+
+        return {
+            "status": "completed",
+            "result": {
+                "text": video.full_text,
+                "segments": [
+                    {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
+                    for seg in segments
+                ],
+                "thumbnail_url": video.thumbnail_url,
+                "metadata": {
+                    "duration": video.duration,
+                    "codec": video.codec,
+                    "width": video.width,
+                    "height": video.height,
+                    "has_audio": video.has_audio,
+                    "source_path": video.source_path,
+                },
+            },
+        }
+
+    if video.status == "error":
+        return {"status": "error", "error": video.error}
+
+    return {"status": video.status}
+
+
 # ==========================================
 # 함수명: get_videos
 # 인자:
@@ -202,48 +244,6 @@ async def get_videos(db: AsyncSession = Depends(get_db)):
         })
 
     return output
-
-
-@app.get("/videos/{video_id}/status")
-async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
-    try:
-        vid_uuid = uuid.UUID(video_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
-
-    video = await db.get(Video, vid_uuid)
-    if not video:
-        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
-
-    if video.status == "completed":
-        segments = (await db.execute(
-            select(Segment).where(Segment.video_id == vid_uuid).order_by(Segment.index)
-        )).scalars().all()
-
-        return {
-            "status": "completed",
-            "result": {
-                "text": video.full_text,
-                "segments": [
-                    {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
-                    for seg in segments
-                ],
-                "thumbnail_url": video.thumbnail_url,
-                "metadata": {
-                    "duration": video.duration,
-                    "codec": video.codec,
-                    "width": video.width,
-                    "height": video.height,
-                    "has_audio": video.has_audio,
-                    "source_path": video.source_path,
-                },
-            },
-        }
-
-    if video.status == "error":
-        return {"status": "error", "error": video.error}
-
-    return {"status": video.status}
 
 
 # ==========================================
