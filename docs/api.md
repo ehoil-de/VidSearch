@@ -26,9 +26,13 @@
 Content-Type: multipart/form-data
 ```
 
-| 필드 | 타입 | 설명 |
-|------|------|------|
-| `file` | File | 영상 파일 (MP4, MOV, AVI, MKV, WebM) |
+| 필드 | 타입 | 필수 | 설명 |
+|------|------|------|------|
+| `file` | File | Y | 영상 파일 (MP4, MOV, AVI, MKV, WebM) |
+| `transcribe` | bool | N | 전사 수행 여부 (기본값: `true`) |
+| `language` | string | N | 전사 언어 코드 (기본값: `en`, `transcribe=true` 시 유효) |
+| `prompt` | string | N | 전사 힌트 — 고유명사/도메인 용어 인식 보조 (`transcribe=true` 시 유효) |
+| `note` | string | N | 영상 메모 — summaries 테이블에 저장 (`transcribe=false` 시 유효) |
 
 **응답** `200 OK`
 
@@ -140,8 +144,6 @@ uploading → extracting → transcribing → completed
 
 분석이 완료된 영상 목록을 반환한다.
 
-> 🚧 미구현 (예정)
-
 **응답** `200 OK`
 
 ```json
@@ -149,8 +151,28 @@ uploading → extracting → transcribing → completed
   {
     "video_id": "abc123",
     "filename": "sample.mp4",
-    "duration": 120.5,
-    "created_at": "2026-04-17T12:00:00"
+    "file_size": 10485760,
+    "status": "completed",
+    "result": {
+      "text": "전체 전사 텍스트",
+      "segments": [
+        {
+          "id": 0,
+          "start": 0.0,
+          "end": 3.5,
+          "text": "안녕하세요"
+        }
+      ],
+      "thumbnail_url": "/images/abc123.jpg",
+      "metadata": {
+        "duration": 120.5,
+        "codec": "h264",
+        "width": 1920,
+        "height": 1080,
+        "has_audio": true,
+        "source_path": "/tmp/vidsearch/abc123.mp4"
+      }
+    }
   }
 ]
 ```

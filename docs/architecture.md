@@ -3,8 +3,8 @@
 ## TL;DR
 
 - 현재 시스템은 FastAPI 기반 업로드 API와 worker 파이프라인이 연결된 구조다.
-- 영상 업로드 → 썸네일/오디오 추출 → Whisper 전사까지 end-to-end로 동작한다.
-- 분석 결과는 현재 메모리에 저장되며, PostgreSQL 전환이 다음 단계다.
+- 영상 업로드 → 썸네일/오디오 추출 → Whisper 전사 → PostgreSQL 저장까지 end-to-end로 동작한다.
+- LLM 요약/키워드 생성, 백엔드 검색 API, 클립 저장이 다음 단계다.
 
 ## 현재 상태
 
@@ -18,9 +18,9 @@
 
 현재 아직 없는 것:
 
-- 영속적인 데이터베이스 저장 (현재는 메모리 딕셔너리, 서버 재시작 시 초기화)
 - LLM 요약 및 키워드 생성
 - 백엔드 기반 검색 API
+- 25MB 초과 오디오 분할 처리
 - 클립 저장 및 공유 기능
 - 클라우드 저장소 연동
 
@@ -37,7 +37,7 @@
 각 역할은 다음과 같다.
 
 - API는 업로드나 소스 참조를 받고 빠르게 응답한다.
-- Storage는 원본 미디어를 보관한다. 영상 파일을 직접 중복 저장하지 않고, 기존 클라우드 저장소(Google Drive, Dropbox 등)의 위치 정보를 참조하는 방식을 적용한다.
+- Storage는 원본 미디어를 보관한다. 영상 파일을 직접 중복 저장하지 않고, 기존 클라우드 저장소의 위치 정보를 참조하는 방식을 적용한다. 지원 예정 클라우드: Dropbox (1차), Vimeo (2차), Google Drive (3차).
 - Worker는 시간이 오래 걸리는 미디어 분석을 수행한다.
 - Database는 구조화된 결과와 처리 상태를 저장한다.
 - Frontend는 검색과 타임스탬프 이동 기능을 제공한다.
@@ -124,7 +124,7 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 ### 확장 계획
 
 - **users 테이블**: 로그인 기능 추가 시 `videos`에 `user_id FK` 컬럼 추가
-- **pgvector**: `segments`에 `embedding vector(1536)` 컬럼 추가로 의미 기반 검색 지원
+- **pgvector**: `segments`에 `embedding vector(1536)` 컬럼 추가로 의미 기반 검색 지원 (다음 학기)
 
 ## 검색 및 클립 설계 방향
 
@@ -139,11 +139,12 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 
 ## 다음 단계
 
-- PostgreSQL + SQLAlchemy + Alembic 설정
-- `video_store` 메모리 딕셔너리 → DB 교체
-- `DELETE /videos/{video_id}` 구현
-- 업로드 전 언어/메모 입력 모달 구현
 - LLM 요약 및 키워드 생성
+- 25MB 초과 오디오 분할 처리 (무음 구간 기준 청크 분할)
 - 백엔드 기반 세그먼트 검색 API
 - 클립 저장 및 공유 기능
-- 클라우드 저장소 연동
+- 클라우드 저장소 연동 — Dropbox (1차), Vimeo (2차), Google Drive (3차)
+  - 영상 파일을 직접 저장하지 않고 위치 정보(`source_cloud`, `source_url`)만 참조
+  - 사용자가 OAuth로 계정 연동 후 파일 선택 → 분석 시작
+  - Dropbox: `files_get_temporary_link()`로 비공개 파일도 재생 URL 발급 가능
+  - Vimeo: 영상 특화 플랫폼, 자체 스트리밍 URL 및 썸네일 제공
