@@ -1,6 +1,8 @@
+import { useState } from "react";
 import type { Video } from "../types";
 import { Play, Search, Trash2 } from "lucide-react";
 import { motion } from "motion/react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 
 interface VideoLibraryProps {
   videos: Video[];
@@ -26,6 +28,7 @@ function formatFileSize(bytes: number): string {
 }
 
 export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery }: VideoLibraryProps) {
+  const [deleteTarget, setDeleteTarget] = useState<Video | null>(null);
 
   const completedVideos = videos.filter(v => v.status === 'completed' || v.status === 'done');
 
@@ -102,7 +105,7 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                       {video.filename}
                     </h3>
                     <button
-                      onClick={(e) => onVideoDelete(video, e)}
+                      onClick={(e) => { e.stopPropagation(); setDeleteTarget(video); }}
                       className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-red-100 transition-colors text-muted-foreground hover:text-red-500 opacity-0 group-hover:opacity-100"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -140,6 +143,32 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
           <p className="text-sm mt-1">영상을 업로드하면 자동으로 분석이 시작됩니다</p>
         </div>
       )}
+
+      <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-base">영상 삭제</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            <span className="font-medium text-foreground">{deleteTarget?.filename}</span>을(를) 삭제하시겠습니까?<br />
+            전사 결과와 썸네일도 함께 삭제됩니다.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              onClick={() => setDeleteTarget(null)}
+              className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-muted transition-colors"
+            >
+              취소
+            </button>
+            <button
+              onClick={(e) => { if (deleteTarget) { onVideoDelete(deleteTarget, e); setDeleteTarget(null); } }}
+              className="px-4 py-2 text-sm rounded-lg bg-red-500 text-white hover:bg-red-600 transition-colors"
+            >
+              삭제
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
