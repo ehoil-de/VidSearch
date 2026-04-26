@@ -35,7 +35,7 @@ export default function App() {
           id: v.video_id,
           filename: v.filename,
           fileSize: v.file_size,
-          status: 'completed',
+          status: 'done',
           progress: 100,
           result: v.result,
         }));
@@ -121,6 +121,10 @@ export default function App() {
     }
   }, [startPolling]);
 
+  const handleVideoDone = useCallback((id: string) => {
+    setVideos(prev => prev.map(v => v.id === id ? { ...v, status: 'done' } : v));
+  }, []);
+
   const handleVideoDelete = useCallback(async (video: Video, e: React.MouseEvent) => {
     e.stopPropagation();
     await fetch(`${API_BASE}/videos/${video.id}`, { method: 'DELETE' });
@@ -128,7 +132,7 @@ export default function App() {
   }, []);
 
   const handleVideoClick = useCallback((video: Video) => {
-    if (video.status === 'completed') {
+    if (video.status === 'completed' || video.status === 'done') {
       setSelectedVideo(video);
       setIsDetailOpen(true);
     }
@@ -175,7 +179,7 @@ export default function App() {
           </motion.div>
         </main>
 
-        <AnalysisSidebar videos={videos} onVideoClick={handleVideoClick} />
+        <AnalysisSidebar videos={videos} onVideoClick={handleVideoClick} onVideoDone={handleVideoDone} />
       </div>
 
       <VideoDetailModal

@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { Video, AnalysisStatus } from "../types";
 import { Progress } from "./ui/progress";
 import { Loader2, CheckCircle, XCircle, FileVideo, X } from "lucide-react";
@@ -7,6 +6,7 @@ import { motion, AnimatePresence } from "motion/react";
 interface AnalysisSidebarProps {
   videos: Video[];
   onVideoClick: (video: Video) => void;
+  onVideoDone: (id: string) => void;
 }
 
 const statusLabels: Record<AnalysisStatus, string> = {
@@ -14,17 +14,16 @@ const statusLabels: Record<AnalysisStatus, string> = {
   extracting: '오디오 추출 중',
   transcribing: 'Whisper 전사 중',
   completed: '분석 완료',
+  done: '분석 완료',
   error: '분석 실패',
 };
 
-export function AnalysisSidebar({ videos, onVideoClick }: AnalysisSidebarProps) {
-  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
-
+export function AnalysisSidebar({ videos, onVideoClick, onVideoDone }: AnalysisSidebarProps) {
   const processingVideos = videos.filter(v =>
     ['uploading', 'extracting', 'transcribing'].includes(v.status)
   );
   const recentCompleted = videos
-    .filter(v => v.status === 'completed' && !dismissed.has(v.id))
+    .filter(v => v.status === 'completed')
     .slice(0, 3);
 
   return (
@@ -88,7 +87,7 @@ export function AnalysisSidebar({ videos, onVideoClick }: AnalysisSidebarProps) 
                     <p className="text-xs text-muted-foreground">분석 완료</p>
                   </div>
                   <button
-                    onClick={(e) => { e.stopPropagation(); setDismissed(prev => new Set(prev).add(video.id)); }}
+                    onClick={(e) => { e.stopPropagation(); onVideoDone(video.id); }}
                     className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-muted-foreground/20 transition-colors text-muted-foreground hover:text-foreground"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -99,7 +98,7 @@ export function AnalysisSidebar({ videos, onVideoClick }: AnalysisSidebarProps) 
           </div>
         )}
 
-        {processingVideos.length === 0 && recentCompleted.length === 0 && videos.filter(v => v.status === 'error' && !dismissed.has(v.id)).length === 0 && (
+        {processingVideos.length === 0 && recentCompleted.length === 0 && videos.filter(v => v.status === 'error').length === 0 && (
           <div className="text-center pt-40 pb-12 text-muted-foreground">
             <FileVideo className="w-12 h-12 mx-auto mb-3 opacity-20" />
             <p className="text-sm">분석 대기 중인 영상이 없습니다</p>
@@ -107,7 +106,7 @@ export function AnalysisSidebar({ videos, onVideoClick }: AnalysisSidebarProps) 
         )}
 
         {/* 에러 목록 */}
-        {videos.filter(v => v.status === 'error' && !dismissed.has(v.id)).map((video) => (
+        {videos.filter(v => v.status === 'error').map((video) => (
           <motion.div
             key={video.id}
             initial={{ opacity: 0 }}
@@ -123,7 +122,7 @@ export function AnalysisSidebar({ videos, onVideoClick }: AnalysisSidebarProps) 
                 <p className="text-xs text-red-500">{video.error ?? '분석 실패'}</p>
               </div>
               <button
-                onClick={() => setDismissed(prev => new Set(prev).add(video.id))}
+                onClick={() => onVideoDone(video.id)}
                 className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-red-100 transition-colors text-red-400 hover:text-red-600"
               >
                 <X className="w-3.5 h-3.5" />

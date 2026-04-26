@@ -27,7 +27,7 @@ function formatFileSize(bytes: number): string {
 
 export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery }: VideoLibraryProps) {
 
-  const completedVideos = videos.filter(v => v.status === 'completed');
+  const completedVideos = videos.filter(v => v.status === 'completed' || v.status === 'done');
 
   // 세그먼트 텍스트에서 키워드 검색
   const filteredVideos = completedVideos.filter(video => {

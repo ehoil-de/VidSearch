@@ -3,6 +3,7 @@ export type AnalysisStatus =
   | 'extracting'
   | 'transcribing'
   | 'completed'
+  | 'done'
   | 'error';
 
 export interface Segment {
