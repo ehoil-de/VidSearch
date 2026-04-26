@@ -1,11 +1,16 @@
 import uuid
+import json
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from backend.worker.worker import analyze_video
+from backend.db.database import get_db, AsyncSessionLocal
+from backend.db.models import Video, Segment
 
 app = FastAPI()
 
@@ -24,59 +29,70 @@ ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
 
-# video_id → {"status": ..., "result": ..., "error": ...}
-video_store: dict = {}
-
 
 # ==========================================
 # 함수명: run_analyze
 # 인자:
-# - video_id: 작업을 식별하는 고유 ID
+# - video_id: 작업을 식별하는 고유 ID (UUID)
 # - video_path: 업로드된 영상 파일 경로
 # 반환값: 없음
 # 작동 방식:
 # - worker의 analyze_video()를 호출해 메타데이터 추출 및 전사를 수행한다.
 # - 오디오가 없는 영상이면 즉시 에러 처리한다.
 # - 전사 결과가 없으면 즉시 에러 처리한다.
-# - 진행 상태를 video_store에 업데이트한다.
+# - 진행 상태와 결과를 DB에 업데이트한다.
 # - 완료 후 업로드된 영상 파일을 삭제한다.
-# - 오류 발생 시 에러 메시지를 video_store에 저장한다.
+# - 오류 발생 시 에러 메시지를 DB에 저장한다.
 # 작성자: 정태인
-# 작성일: 2026-04-21
+# 작성일: 2026-04-27
 # ==========================================
-async def run_analyze(video_id: str, video_path: Path):
-    try:
-        video_store[video_id]["status"] = "extracting"
-        result = await analyze_video(video_path, transcribe=True)
+async def run_analyze(video_id: uuid.UUID, video_path: Path):
+    async with AsyncSessionLocal() as db:
+        try:
+            video = await db.get(Video, video_id)
+            video.status = "extracting"
+            await db.commit()
 
-        if not result["metadata"]["has_audio"]:
-            raise ValueError("오디오 트랙이 없는 영상입니다.")
+            result = await analyze_video(video_path, transcribe=True)
 
-        if result["transcription"] is None:
-            raise ValueError("전사 결과가 없습니다.")
+            if not result["metadata"]["has_audio"]:
+                raise ValueError("오디오 트랙이 없는 영상입니다.")
 
-        thumbnail_filename = Path(result["thumbnail_path"]).name
-        video_store[video_id]["status"] = "completed"
-        video_store[video_id]["result"] = {
-            "text": result["transcription"]["text"],
-            "segments": result["transcription"]["segments"],
-            "thumbnail_url": f"/images/{thumbnail_filename}",
-            "metadata": {
-                "duration": result["metadata"]["duration_seconds"],
-                "codec": result["metadata"]["video_codec"],
-                "width": result["metadata"]["width"],
-                "height": result["metadata"]["height"],
-                "has_audio": result["metadata"]["has_audio"],
-                "source_path": result["metadata"]["source_path"],
-            },
-        }
+            if result["transcription"] is None:
+                raise ValueError("전사 결과가 없습니다.")
 
-    except Exception as e:
-        video_store[video_id]["status"] = "error"
-        video_store[video_id]["error"] = str(e)
+            thumbnail_filename = Path(result["thumbnail_path"]).name
+            meta = result["metadata"]
 
-    finally:
-        video_path.unlink(missing_ok=True)
+            video.status = "completed"
+            video.full_text = result["transcription"]["text"]
+            video.thumbnail_url = f"/images/{thumbnail_filename}"
+            video.source_path = meta["source_path"]
+            video.duration = meta["duration_seconds"]
+            video.codec = meta["video_codec"]
+            video.width = meta["width"]
+            video.height = meta["height"]
+            video.has_audio = meta["has_audio"]
+
+            for i, seg in enumerate(result["transcription"]["segments"]):
+                db.add(Segment(
+                    video_id=video_id,
+                    index=i,
+                    start_time=seg["start"],
+                    end_time=seg["end"],
+                    text=seg["text"],
+                ))
+
+            await db.commit()
+
+        except Exception as e:
+            video = await db.get(Video, video_id)
+            video.status = "error"
+            video.error = str(e)
+            await db.commit()
+
+        finally:
+            video_path.unlink(missing_ok=True)
 
 
 # ==========================================
@@ -84,56 +100,176 @@ async def run_analyze(video_id: str, video_path: Path):
 # 인자:
 # - background_tasks: FastAPI 백그라운드 작업 관리자
 # - file: 업로드된 영상 파일 (MP4, MOV, AVI, MKV, WebM)
+# - db: DB 세션
 # 반환값: {"video_id": str}
 # 작동 방식:
 # - 파일 확장자를 검증하고 지원하지 않는 형식이면 400을 반환한다.
-# - 고유한 video_id를 생성하고 파일을 임시 저장한다.
+# - Video 레코드를 DB에 생성하고 파일을 임시 저장한다.
 # - run_analyze()를 백그라운드로 등록하고 즉시 video_id를 반환한다.
 # 작성자: 정태인
-# 작성일: 2026-04-21
+# 작성일: 2026-04-27
 # ==========================================
 @app.post("/videos/analyze")
-async def post_analyze_video(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def post_analyze_video(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+):
     ext = Path(file.filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"지원하지 않는 파일 형식입니다: {ext}")
 
-    video_id = uuid.uuid4().hex
-    video_path = UPLOAD_DIR / f"{video_id}{ext}"
+    video = Video(
+        filename=file.filename,
+        filesize=0,
+        status="uploading",
+    )
+    db.add(video)
+    await db.commit()
+    await db.refresh(video)
 
+    video_path = UPLOAD_DIR / f"{video.id}{ext}"
     content = await file.read()
     video_path.write_bytes(content)
 
-    video_store[video_id] = {"status": "uploading"}
-    background_tasks.add_task(run_analyze, video_id, video_path)
+    video.filesize = len(content)
+    await db.commit()
 
-    return {"video_id": video_id}
+    background_tasks.add_task(run_analyze, video.id, video_path)
+
+    return {"video_id": str(video.id)}
 
 
 # ==========================================
 # 함수명: get_video_status
 # 인자:
-# - video_id: 조회할 영상의 고유 ID
+# - video_id: 조회할 영상의 고유 ID (UUID)
+# - db: DB 세션
 # 반환값: 현재 처리 상태 및 결과 (완료 시 result 포함, 에러 시 error 포함)
 # 작동 방식:
-# - video_store에서 video_id를 조회하고 없으면 404를 반환한다.
+# - DB에서 video_id를 조회하고 없으면 404를 반환한다.
 # - 상태에 따라 다른 응답을 반환한다.
 #   completed: 전사 결과와 메타데이터 포함
 #   error: 에러 메시지 포함
 #   그 외: 상태값만 반환 (uploading / extracting / transcribing)
 # 작성자: 정태인
-# 작성일: 2026-04-21
+# 작성일: 2026-04-27
 # ==========================================
+# ==========================================
+# 함수명: get_videos
+# 인자:
+# - db: DB 세션
+# 반환값: 분석 완료된 영상 목록
+# 작동 방식:
+# - DB에서 status가 completed인 영상을 created_at 역순으로 반환한다.
+# 작성자: 정태인
+# 작성일: 2026-04-27
+# ==========================================
+@app.get("/videos")
+async def get_videos(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(
+        select(Video).where(Video.status == "completed").order_by(Video.created_at.desc())
+    )
+    videos = result.scalars().all()
+
+    output = []
+    for video in videos:
+        segments = (await db.execute(
+            select(Segment).where(Segment.video_id == video.id).order_by(Segment.index)
+        )).scalars().all()
+
+        output.append({
+            "video_id": str(video.id),
+            "filename": video.filename,
+            "file_size": video.filesize,
+            "status": video.status,
+            "result": {
+                "text": video.full_text,
+                "segments": [
+                    {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
+                    for seg in segments
+                ],
+                "thumbnail_url": video.thumbnail_url,
+                "metadata": {
+                    "duration": video.duration,
+                    "codec": video.codec,
+                    "width": video.width,
+                    "height": video.height,
+                    "has_audio": video.has_audio,
+                    "source_path": video.source_path,
+                },
+            },
+        })
+
+    return output
+
+
 @app.get("/videos/{video_id}/status")
-def get_video_status(video_id: str):
-    if video_id not in video_store:
+async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        vid_uuid = uuid.UUID(video_id)
+    except ValueError:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
-    entry = video_store[video_id]
-    status = entry["status"]
+    video = await db.get(Video, vid_uuid)
+    if not video:
+        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
-    if status == "completed":
-        return {"status": "completed", "result": entry["result"]}
-    if status == "error":
-        return {"status": "error", "error": entry["error"]}
-    return {"status": status}
+    if video.status == "completed":
+        segments = (await db.execute(
+            select(Segment).where(Segment.video_id == vid_uuid).order_by(Segment.index)
+        )).scalars().all()
+
+        return {
+            "status": "completed",
+            "result": {
+                "text": video.full_text,
+                "segments": [
+                    {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
+                    for seg in segments
+                ],
+                "thumbnail_url": video.thumbnail_url,
+                "metadata": {
+                    "duration": video.duration,
+                    "codec": video.codec,
+                    "width": video.width,
+                    "height": video.height,
+                    "has_audio": video.has_audio,
+                    "source_path": video.source_path,
+                },
+            },
+        }
+
+    if video.status == "error":
+        return {"status": "error", "error": video.error}
+
+    return {"status": video.status}
+
+
+# ==========================================
+# 함수명: delete_video
+# 인자:
+# - video_id: 삭제할 영상의 고유 ID (UUID)
+# - db: DB 세션
+# 반환값: {"detail": str}
+# 작동 방식:
+# - DB에서 video_id를 조회하고 없으면 404를 반환한다.
+# - 연관된 segments, summary, clips는 CASCADE로 자동 삭제된다.
+# 작성자: 정태인
+# 작성일: 2026-04-26
+# ==========================================
+@app.delete("/videos/{video_id}")
+async def delete_video(video_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        vid_uuid = uuid.UUID(video_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
+
+    video = await db.get(Video, vid_uuid)
+    if not video:
+        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
+
+    await db.delete(video)
+    await db.commit()
+
+    return {"detail": "삭제되었습니다."}
