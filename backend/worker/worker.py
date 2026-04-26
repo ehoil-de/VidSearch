@@ -7,14 +7,7 @@ from backend.worker.services.media import extract_audio, probe_video, extract_th
 from backend.worker.services.transcription import transcribe_audio
 
 # 전사 품질을 높이기 위해, 현재 샘플 영상 주제와 관련된 고유명사/용어를 기본 힌트로 둔다.(추후 기능 추가 예정)
-DEFAULT_TRANSCRIPTION_PROMPT = (
-    "Startup interview about Airbnb's early history. Terms and names may include "
-    "Brian Chesky, Joe Gebbia, Rhode Island School of Design, RISD, San Francisco, "
-    "AirBed & Breakfast, Airbnb, South by Southwest, SXSW, Democratic National "
-    "Convention, DNC, Denver, Obama, McCain, Obama O's, Cap'n McCain's, Paul "
-    "Graham, P.G., Y Combinator, founders, marketplace, chicken-and-egg problem, "
-    "seed money, and entrepreneurship."
-)
+DEFAULT_TRANSCRIPTION_PROMPT = ""
 
 
 # ==========================================
