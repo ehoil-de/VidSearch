@@ -1,0 +1,134 @@
+import { useState } from "react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Input } from "./ui/input";
+
+const LANGUAGES = [
+  { code: "en", label: "영어 (English)" },
+  { code: "zh", label: "중국어 (Chinese)" },
+  { code: "hi", label: "힌디어 (Hindi)" },
+  { code: "es", label: "스페인어 (Spanish)" },
+  { code: "ar", label: "아랍어 (Arabic)" },
+  { code: "pt", label: "포르투갈어 (Portuguese)" },
+  { code: "id", label: "인도네시아어 (Indonesian)" },
+  { code: "ja", label: "일본어 (Japanese)" },
+  { code: "ko", label: "한국어 (Korean)" },
+  { code: "de", label: "독일어 (German)" },
+  { code: "fr", label: "프랑스어 (French)" },
+  { code: "ru", label: "러시아어 (Russian)" },
+  { code: "vi", label: "베트남어 (Vietnamese)" },
+  { code: "th", label: "태국어 (Thai)" },
+  { code: "tr", label: "터키어 (Turkish)" },
+];
+
+export interface UploadOptions {
+  transcribe: boolean;
+  language: string;
+  prompt: string;
+  note: string;
+}
+
+interface UploadModalProps {
+  file: File | null;
+  onConfirm: (options: UploadOptions) => void;
+  onCancel: () => void;
+}
+
+export function UploadModal({ file, onConfirm, onCancel }: UploadModalProps) {
+  const [transcribe, setTranscribe] = useState(true);
+  const [language, setLanguage] = useState("en");
+  const [prompt, setPrompt] = useState("");
+  const [note, setNote] = useState("");
+
+  const handleConfirm = () => {
+    onConfirm({ transcribe, language, prompt, note });
+    setTranscribe(true);
+    setLanguage("en");
+    setPrompt("");
+    setNote("");
+  };
+
+  return (
+    <Dialog open={!!file} onOpenChange={(open) => { if (!open) onCancel(); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="text-base font-semibold">영상 업로드</DialogTitle>
+          {file && (
+            <p className="text-sm text-muted-foreground truncate">{file.name}</p>
+          )}
+        </DialogHeader>
+
+        <div className="space-y-5 py-2">
+          {/* 전사 여부 */}
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-sm font-medium">음성 전사</p>
+              <p className="text-xs text-muted-foreground">Whisper로 음성을 텍스트로 변환합니다</p>
+            </div>
+            <button
+              onClick={() => setTranscribe(prev => !prev)}
+              className={`relative flex-shrink-0 w-11 h-6 rounded-full transition-colors duration-200 ${transcribe ? 'bg-primary' : 'bg-muted-foreground/30'}`}
+            >
+              <span className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-all duration-200 ${transcribe ? 'left-6' : 'left-1'}`} />
+            </button>
+          </div>
+
+          {transcribe ? (
+            <>
+              {/* 언어 선택 */}
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">언어</label>
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  className="w-full h-9 px-3 rounded-md border border-border bg-background text-sm focus:outline-none focus:ring-1 focus:ring-primary/50"
+                >
+                  {LANGUAGES.map(lang => (
+                    <option key={lang.code} value={lang.code}>{lang.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 전사 힌트 */}
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">힌트 (선택)</label>
+                <Input
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="영상 내용에 대한 힌트를 입력하면 전사 정확도가 높아집니다"
+                  className="text-sm"
+                />
+              </div>
+            </>
+          ) : (
+            /* 영상 정보 */
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium">영상 정보 (선택)</label>
+              <textarea
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="영상에 대한 설명을 입력하세요"
+                rows={4}
+                className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm resize-none focus:outline-none focus:ring-1 focus:ring-primary/50"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            onClick={onCancel}
+            className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-muted transition-colors"
+          >
+            취소
+          </button>
+          <button
+            onClick={handleConfirm}
+            className="px-4 py-2 text-sm rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
+          >
+            업로드 시작
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

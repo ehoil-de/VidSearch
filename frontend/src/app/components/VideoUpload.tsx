@@ -1,19 +1,32 @@
 import { Upload } from "lucide-react";
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
+import { UploadModal, type UploadOptions } from "./UploadModal";
 
 interface VideoUploadProps {
-  onVideoUpload: (file: File) => void;
+  onVideoUpload: (file: File, options: UploadOptions) => void;
   disabled?: boolean;
 }
 
 export function VideoUpload({ onVideoUpload, disabled }: VideoUploadProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
 
   const handleFileInput = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
-    if (files && files[0]) onVideoUpload(files[0]);
+    if (files && files[0]) setPendingFile(files[0]);
     e.target.value = '';
-  }, [onVideoUpload]);
+  }, []);
+
+  const handleConfirm = useCallback((options: UploadOptions) => {
+    if (pendingFile) {
+      onVideoUpload(pendingFile, options);
+      setPendingFile(null);
+    }
+  }, [pendingFile, onVideoUpload]);
+
+  const handleCancel = useCallback(() => {
+    setPendingFile(null);
+  }, []);
 
   return (
     <>
@@ -36,6 +49,11 @@ export function VideoUpload({ onVideoUpload, disabled }: VideoUploadProps) {
         onChange={handleFileInput}
         className="hidden"
         disabled={disabled}
+      />
+      <UploadModal
+        file={pendingFile}
+        onConfirm={handleConfirm}
+        onCancel={handleCancel}
       />
     </>
   );

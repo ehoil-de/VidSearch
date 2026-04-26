@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { VideoUpload } from "./components/VideoUpload";
+import type { UploadOptions } from "./components/UploadModal";
 import { AnalysisSidebar } from "./components/AnalysisSidebar";
 import { VideoDetailModal } from "./components/VideoDetailModal";
 import { VideoLibrary } from "./components/VideoLibrary";
@@ -79,7 +80,7 @@ export default function App() {
     pollingRefs.current[videoId] = timer;
   }, [updateVideo]);
 
-  const handleVideoUpload = useCallback(async (file: File) => {
+  const handleVideoUpload = useCallback(async (file: File, options: UploadOptions) => {
     const tempId = `temp-${Date.now()}`;
     const newVideo: Video = {
       id: tempId,
@@ -93,6 +94,12 @@ export default function App() {
     try {
       const formData = new FormData();
       formData.append("file", file);
+      if (options.transcribe) {
+        formData.append("language", options.language);
+        if (options.prompt) formData.append("prompt", options.prompt);
+      }
+      formData.append("transcribe", String(options.transcribe));
+      if (!options.transcribe && options.note) formData.append("note", options.note);
 
       const res = await fetch(`${API_BASE}/videos/analyze`, {
         method: "POST",

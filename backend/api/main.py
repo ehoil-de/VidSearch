@@ -2,7 +2,7 @@ import uuid
 import json
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from backend.worker.worker import analyze_video
 from backend.db.database import get_db, AsyncSessionLocal
-from backend.db.models import Video, Segment
+from backend.db.models import Video, Segment, Summary
 
 app = FastAPI()
 
@@ -46,14 +46,14 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 # 작성자: 정태인
 # 작성일: 2026-04-27
 # ==========================================
-async def run_analyze(video_id: uuid.UUID, video_path: Path):
+async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = True, language: str = "en", prompt: str = "", note: str = ""):
     async with AsyncSessionLocal() as db:
         try:
             video = await db.get(Video, video_id)
             video.status = "extracting"
             await db.commit()
 
-            result = await analyze_video(video_path, transcribe=True)
+            result = await analyze_video(video_path, transcribe=transcribe, language=language, prompt=prompt)
 
             if not result["metadata"]["has_audio"]:
                 raise ValueError("오디오 트랙이 없는 영상입니다.")
@@ -82,6 +82,9 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path):
                     end_time=seg["end"],
                     text=seg["text"],
                 ))
+
+            if not transcribe and note:
+                db.add(Summary(video_id=video_id, summary=note, keywords=[]))
 
             await db.commit()
 
@@ -113,6 +116,10 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path):
 async def post_analyze_video(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    transcribe: bool = Form(True),
+    language: str = Form("en"),
+    prompt: str = Form(""),
+    note: str = Form(""),
     db: AsyncSession = Depends(get_db),
 ):
     ext = Path(file.filename).suffix.lower()
@@ -123,6 +130,8 @@ async def post_analyze_video(
         filename=file.filename,
         filesize=0,
         status="uploading",
+        language=language if transcribe else None,
+        prompt=prompt if transcribe else None,
     )
     db.add(video)
     await db.commit()
@@ -135,7 +144,7 @@ async def post_analyze_video(
     video.filesize = len(content)
     await db.commit()
 
-    background_tasks.add_task(run_analyze, video.id, video_path)
+    background_tasks.add_task(run_analyze, video.id, video_path, transcribe, language, prompt, note)
 
     return {"video_id": str(video.id)}
 
