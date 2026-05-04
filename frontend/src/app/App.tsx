@@ -94,11 +94,12 @@ export default function App() {
     try {
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("transcribe", String(options.transcribe));
       if (options.transcribe) {
+        formData.append("audio_format", options.audioFormat);
         formData.append("language", options.language);
         if (options.prompt) formData.append("prompt", options.prompt);
       }
-      formData.append("transcribe", String(options.transcribe));
       if (!options.transcribe && options.note) formData.append("note", options.note);
 
       const res = await fetch(`${API_BASE}/videos/analyze`, {

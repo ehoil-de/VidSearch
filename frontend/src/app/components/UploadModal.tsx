@@ -22,6 +22,7 @@ const LANGUAGES = [
 
 export interface UploadOptions {
   transcribe: boolean;
+  audioFormat: 'mp3' | 'wav';
   language: string;
   prompt: string;
   note: string;
@@ -35,13 +36,15 @@ interface UploadModalProps {
 
 export function UploadModal({ file, onConfirm, onCancel }: UploadModalProps) {
   const [transcribe, setTranscribe] = useState(true);
+  const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav'>('mp3');
   const [language, setLanguage] = useState("en");
   const [prompt, setPrompt] = useState("");
   const [note, setNote] = useState("");
 
   const handleConfirm = () => {
-    onConfirm({ transcribe, language, prompt, note });
+    onConfirm({ transcribe, audioFormat, language, prompt, note });
     setTranscribe(true);
+    setAudioFormat('mp3');
     setLanguage("en");
     setPrompt("");
     setNote("");
@@ -74,6 +77,25 @@ export function UploadModal({ file, onConfirm, onCancel }: UploadModalProps) {
 
           {transcribe ? (
             <>
+              {/* 음성 파일 형식 */}
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">음성 파일 형식</label>
+                <div className="flex gap-2">
+                  {(['mp3', 'wav'] as const).map(fmt => (
+                    <button
+                      key={fmt}
+                      onClick={() => setAudioFormat(fmt)}
+                      className={`flex-1 py-1.5 text-sm rounded-md border transition-colors ${audioFormat === fmt ? 'bg-primary text-primary-foreground border-primary' : 'border-border hover:bg-muted'}`}
+                    >
+                      {fmt.toUpperCase()}
+                      <span className="ml-1.5 text-xs opacity-70">
+                        {fmt === 'mp3' ? '(권장, ~87분/20MB)' : '(무손실, ~10분/20MB)'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* 언어 선택 */}
               <div className="space-y-1.5">
                 <label className="text-sm font-medium">언어</label>

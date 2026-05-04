@@ -46,14 +46,14 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 # 작성자: 정태인
 # 작성일: 2026-04-27
 # ==========================================
-async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = True, language: str = "en", prompt: str = "", note: str = ""):
+async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = True, language: str = "en", prompt: str = "", note: str = "", audio_format: str = "mp3"):
     async with AsyncSessionLocal() as db:
         try:
             video = await db.get(Video, video_id)
             video.status = "extracting"
             await db.commit()
 
-            result = await analyze_video(video_path, transcribe=transcribe, language=language, prompt=prompt)
+            result = await analyze_video(video_path, transcribe=transcribe, language=language, prompt=prompt, audio_format=audio_format)
 
             if not result["metadata"]["has_audio"]:
                 raise ValueError("오디오 트랙이 없는 영상입니다.")
@@ -117,6 +117,7 @@ async def post_analyze_video(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     transcribe: bool = Form(True),
+    audio_format: str = Form("mp3"),
     language: str = Form("en"),
     prompt: str = Form(""),
     note: str = Form(""),
@@ -144,7 +145,7 @@ async def post_analyze_video(
     video.filesize = len(content)
     await db.commit()
 
-    background_tasks.add_task(run_analyze, video.id, video_path, transcribe, language, prompt, note)
+    background_tasks.add_task(run_analyze, video.id, video_path, transcribe, language, prompt, note, audio_format)
 
     return {"video_id": str(video.id)}
 
