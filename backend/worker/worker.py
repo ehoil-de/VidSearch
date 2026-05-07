@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from backend.worker.services.media import extract_audio, probe_video, extract_thumbnail, split_audio
 from backend.worker.services.transcription import transcribe_audio
+from backend.worker.services.analysis import analyze_transcript
 
 # 전사 품질을 높이기 위해, 현재 샘플 영상 주제와 관련된 고유명사/용어를 기본 힌트로 둔다.(추후 기능 추가 예정)
 DEFAULT_TRANSCRIPTION_PROMPT = ""
@@ -119,6 +120,7 @@ async def analyze_video(
     transcribe: bool = True,
     transcription_model: str = "whisper-1",
     language: str = "en",
+    analysis_language: str = "en",
     prompt: str = DEFAULT_TRANSCRIPTION_PROMPT,
     audio_format: str = "mp3",
     include_raw: bool = False,
@@ -202,6 +204,14 @@ async def analyze_video(
                     encoding="utf-8",
                 )
 
+    # LLM 분석: 전사 완료 시 요약과 키워드를 추출한다.
+    analysis = None
+    if transcription:
+        analysis = await loop.run_in_executor(
+            None,
+            lambda: analyze_transcript(transcription["text"], language=analysis_language, hint=prompt),
+        )
+
     # 이후 DB 저장이나 API 연결의 편의성을 위해 결과를 하나의 JSON 구조로 묶는다.
     return {
         "video_path": str(video_path),
@@ -212,6 +222,7 @@ async def analyze_video(
         "transcript_segments_path": str(transcript_segments_path) if transcript_segments_path else None,
         "metadata": metadata,
         "transcription": transcription,
+        "analysis": analysis,
     }
 
 

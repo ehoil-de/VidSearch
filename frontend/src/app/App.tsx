@@ -98,6 +98,7 @@ export default function App() {
       if (options.transcribe) {
         formData.append("audio_format", options.audioFormat);
         formData.append("language", options.language);
+        formData.append("analysis_language", options.analysisLanguage);
         if (options.prompt) formData.append("prompt", options.prompt);
       }
       if (!options.transcribe && options.note) formData.append("note", options.note);

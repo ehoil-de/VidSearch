@@ -26,6 +26,9 @@ export interface VideoResult {
   text: string;
   segments: Segment[];
   thumbnail_url?: string;
+  summary?: string | null;
+  keywords?: string[];
+  mvk?: string[];
   metadata: VideoMetadata;
 }
 

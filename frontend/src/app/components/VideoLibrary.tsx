@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import type { Video } from "../types";
-import { Play, Search, Trash2 } from "lucide-react";
-import { motion } from "motion/react";
+import { Play, Search, Trash2, FileText } from "lucide-react";
+import { motion, AnimatePresence } from "motion/react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 
 interface VideoLibraryProps {
@@ -29,10 +29,11 @@ function formatFileSize(bytes: number): string {
 
 export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery }: VideoLibraryProps) {
   const [deleteTarget, setDeleteTarget] = useState<Video | null>(null);
+  const [summaryPopoverId, setSummaryPopoverId] = useState<string | null>(null);
+  const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const completedVideos = videos.filter(v => v.status === 'completed' || v.status === 'done');
 
-  // 세그먼트 텍스트에서 키워드 검색
   const filteredVideos = completedVideos.filter(video => {
     if (!searchQuery) return true;
     const query = searchQuery.toLowerCase();
@@ -43,11 +44,24 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
     );
   });
 
-  // 검색 시 매칭된 세그먼트 찾기
   const getMatchedSegment = (video: Video) => {
     if (!searchQuery || !video.result) return null;
     const query = searchQuery.toLowerCase();
     return video.result.segments.find(s => s.text.toLowerCase().includes(query)) ?? null;
+  };
+
+  const handleSummaryMouseEnter = (id: string) => {
+    if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
+    setSummaryPopoverId(id);
+  };
+
+  const handleSummaryMouseLeave = () => {
+    hoverTimeoutRef.current = setTimeout(() => setSummaryPopoverId(null), 150);
+  };
+
+  const handleSummaryClick = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    setSummaryPopoverId(prev => prev === id ? null : id);
   };
 
   return (
@@ -66,6 +80,10 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredVideos.map((video, index) => {
             const matched = getMatchedSegment(video);
+            const hasSummary = !!video.result?.summary;
+            const mvk = video.result?.mvk ?? [];
+            const isPopoverOpen = summaryPopoverId === video.id;
+
             return (
               <motion.div
                 key={video.id}
@@ -73,10 +91,10 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: index * 0.05 }}
                 onClick={() => onVideoClick(video)}
-                className="group cursor-pointer bg-card rounded-lg overflow-hidden border border-border hover:border-primary/50 hover:shadow-md transition-all duration-300"
+                className="group cursor-pointer bg-card rounded-lg border border-border hover:border-primary/50 hover:shadow-md transition-all duration-300"
               >
                 {/* 썸네일 */}
-                <div className="relative bg-muted aspect-video overflow-hidden">
+                <div className="relative bg-muted aspect-video overflow-hidden rounded-t-lg">
                   {video.result?.thumbnail_url ? (
                     <img
                       src={video.result.thumbnail_url}
@@ -88,7 +106,7 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                       <Play className="w-16 h-16 text-foreground/10 group-hover:text-primary/30 transition-colors" />
                     </div>
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/40 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/40 to-transparent opacity-100 transition-opacity" />
                   <div className="absolute bottom-2 right-2 bg-black/60 backdrop-blur-sm text-white text-xs px-2 py-1 rounded">
                     {formatFileSize(video.fileSize)}
                   </div>
@@ -100,19 +118,59 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                 </div>
 
                 <div className="p-4">
-                  <div className="flex items-start justify-between gap-2 mb-2">
-                    <h3 className="truncate group-hover:text-primary transition-colors flex-1">
+                  {/* 파일명 + 우측 아이콘 컬럼 */}
+                  <div className="flex items-start gap-1.5 mb-2">
+                    <h3 className="truncate group-hover:text-primary transition-colors flex-1 text-lg font-medium">
                       {video.filename}
                     </h3>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); setDeleteTarget(video); }}
-                      className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-red-100 transition-colors text-muted-foreground hover:text-red-500 opacity-0 group-hover:opacity-100"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+
+                    {/* 삭제 + 문서 아이콘 세로 스택 */}
+                    <div className="flex flex-col items-center gap-0.5 flex-shrink-0">
+                      {/* 삭제 버튼 */}
+                      <button
+                        onClick={(e) => { e.stopPropagation(); setDeleteTarget(video); }}
+                        className="w-6 h-6 flex items-center justify-center rounded hover:bg-red-100 transition-colors text-muted-foreground hover:text-red-500 opacity-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+
+                      {/* 요약 미리보기 아이콘 */}
+                      {hasSummary && (
+                        <div className="relative">
+                          <button
+                            onClick={(e) => handleSummaryClick(e, video.id)}
+                            onMouseEnter={() => handleSummaryMouseEnter(video.id)}
+                            onMouseLeave={handleSummaryMouseLeave}
+                            className="w-6 h-6 flex items-center justify-center rounded hover:bg-primary/10 transition-colors text-muted-foreground hover:text-primary opacity-100"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                          </button>
+
+                          <AnimatePresence>
+                            {isPopoverOpen && (
+                              <motion.div
+                                initial={{ opacity: 0, x: -4, scale: 0.97 }}
+                                animate={{ opacity: 1, x: 0, scale: 1 }}
+                                exit={{ opacity: 0, x: -4, scale: 0.97 }}
+                                transition={{ duration: 0.15 }}
+                                onMouseEnter={() => handleSummaryMouseEnter(video.id)}
+                                onMouseLeave={handleSummaryMouseLeave}
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute left-full ml-2 bottom-0 w-64 z-50 bg-card border border-border rounded-lg shadow-xl p-3"
+                              >
+                                <p className="text-xs font-medium text-primary mb-1.5">AI 요약</p>
+                                <p className="text-xs text-muted-foreground leading-relaxed">
+                                  {video.result!.summary}
+                                </p>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
-                  {/* 검색 매칭 세그먼트 표시 */}
+                  {/* 검색 매칭 세그먼트 or MVK 키워드 */}
                   {matched ? (
                     <div className="bg-primary/10 border border-primary/20 rounded px-3 py-2">
                       <p className="text-xs text-primary mb-1">{formatTime(matched.start)}</p>
@@ -120,10 +178,14 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                         {matched.text.trim()}
                       </p>
                     </div>
-                  ) : video.result?.segments[0] ? (
-                    <p className="text-sm text-muted-foreground line-clamp-2 leading-relaxed">
-                      {video.result.segments[0].text.trim()}
-                    </p>
+                  ) : mvk.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {mvk.map((kw, i) => (
+                        <span key={i} className="text-xs bg-primary/10 text-primary rounded-full px-2 py-0.5">
+                          {kw}
+                        </span>
+                      ))}
+                    </div>
                   ) : null}
                 </div>
               </motion.div>

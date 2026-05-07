@@ -59,6 +59,7 @@ class Summary(Base):
     video_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     keywords: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    mvk: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
 
     video: Mapped["Video"] = relationship("Video", back_populates="summary")

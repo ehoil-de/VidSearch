@@ -46,26 +46,26 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 # 작성자: 정태인
 # 작성일: 2026-04-27
 # ==========================================
-async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = True, language: str = "en", prompt: str = "", note: str = "", audio_format: str = "mp3"):
+async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = True, language: str = "en", analysis_language: str = "en", prompt: str = "", note: str = "", audio_format: str = "mp3"):
     async with AsyncSessionLocal() as db:
         try:
             video = await db.get(Video, video_id)
             video.status = "extracting"
             await db.commit()
 
-            result = await analyze_video(video_path, transcribe=transcribe, language=language, prompt=prompt, audio_format=audio_format)
+            result = await analyze_video(video_path, transcribe=transcribe, language=language, analysis_language=analysis_language, prompt=prompt, audio_format=audio_format)
 
             if not result["metadata"]["has_audio"]:
                 raise ValueError("오디오 트랙이 없는 영상입니다.")
 
-            if result["transcription"] is None:
+            if transcribe and result["transcription"] is None:
                 raise ValueError("전사 결과가 없습니다.")
 
             thumbnail_filename = Path(result["thumbnail_path"]).name
             meta = result["metadata"]
 
             video.status = "completed"
-            video.full_text = result["transcription"]["text"]
+            video.full_text = result["transcription"]["text"] if result["transcription"] else None
             video.thumbnail_url = f"/images/{thumbnail_filename}"
             video.source_path = meta["source_path"]
             video.duration = meta["duration_seconds"]
@@ -74,16 +74,20 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
             video.height = meta["height"]
             video.has_audio = meta["has_audio"]
 
-            for i, seg in enumerate(result["transcription"]["segments"]):
-                db.add(Segment(
-                    video_id=video_id,
-                    index=i,
-                    start_time=seg["start"],
-                    end_time=seg["end"],
-                    text=seg["text"],
-                ))
+            if result["transcription"]:
+                for i, seg in enumerate(result["transcription"]["segments"]):
+                    db.add(Segment(
+                        video_id=video_id,
+                        index=i,
+                        start_time=seg["start"],
+                        end_time=seg["end"],
+                        text=seg["text"],
+                    ))
 
-            if not transcribe and note:
+            if result.get("analysis"):
+                analysis = result["analysis"]
+                db.add(Summary(video_id=video_id, summary=analysis["summary"], keywords=analysis["keywords"], mvk=analysis["mvk"]))
+            elif not transcribe and note:
                 db.add(Summary(video_id=video_id, summary=note, keywords=[]))
 
             await db.commit()
@@ -119,6 +123,7 @@ async def post_analyze_video(
     transcribe: bool = Form(True),
     audio_format: str = Form("mp3"),
     language: str = Form("en"),
+    analysis_language: str = Form("en"),
     prompt: str = Form(""),
     note: str = Form(""),
     db: AsyncSession = Depends(get_db),
@@ -145,7 +150,7 @@ async def post_analyze_video(
     video.filesize = len(content)
     await db.commit()
 
-    background_tasks.add_task(run_analyze, video.id, video_path, transcribe, language, prompt, note, audio_format)
+    background_tasks.add_task(run_analyze, video.id, video_path, transcribe, language, analysis_language, prompt, note, audio_format)
 
     return {"video_id": str(video.id)}
 
@@ -181,6 +186,10 @@ async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
             select(Segment).where(Segment.video_id == vid_uuid).order_by(Segment.index)
         )).scalars().all()
 
+        summary_row = (await db.execute(
+            select(Summary).where(Summary.video_id == vid_uuid)
+        )).scalar_one_or_none()
+
         return {
             "status": "completed",
             "result": {
@@ -190,6 +199,9 @@ async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
                     for seg in segments
                 ],
                 "thumbnail_url": video.thumbnail_url,
+                "summary": summary_row.summary if summary_row else None,
+                "keywords": summary_row.keywords if summary_row else [],
+                "mvk": summary_row.mvk if summary_row else [],
                 "metadata": {
                     "duration": video.duration,
                     "codec": video.codec,
@@ -230,6 +242,10 @@ async def get_videos(db: AsyncSession = Depends(get_db)):
             select(Segment).where(Segment.video_id == video.id).order_by(Segment.index)
         )).scalars().all()
 
+        summary_row = (await db.execute(
+            select(Summary).where(Summary.video_id == video.id)
+        )).scalar_one_or_none()
+
         output.append({
             "video_id": str(video.id),
             "filename": video.filename,
@@ -242,6 +258,9 @@ async def get_videos(db: AsyncSession = Depends(get_db)):
                     for seg in segments
                 ],
                 "thumbnail_url": video.thumbnail_url,
+                "summary": summary_row.summary if summary_row else None,
+                "keywords": summary_row.keywords if summary_row else [],
+                "mvk": summary_row.mvk if summary_row else [],
                 "metadata": {
                     "duration": video.duration,
                     "codec": video.codec,

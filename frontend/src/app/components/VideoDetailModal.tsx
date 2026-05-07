@@ -2,7 +2,7 @@ import type { Video, Segment } from "../types";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Separator } from "./ui/separator";
 import { ScrollArea } from "./ui/scroll-area";
-import { FileVideo, Clock } from "lucide-react";
+import { FileVideo, Clock, Sparkles } from "lucide-react";
 
 interface VideoDetailModalProps {
   video: Video | null;
@@ -78,6 +78,44 @@ export function VideoDetailModal({ video, open, onClose }: VideoDetailModalProps
           {video.result && (
             <>
               <Separator className="bg-border" />
+
+              {/* LLM 분석 */}
+              {(video.result.summary || (video.result.keywords && video.result.keywords.length > 0)) && (
+                <>
+                  <div>
+                    <h3 className="text-lg mb-3 flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-primary" />
+                      AI 분석
+                    </h3>
+                    <div className="bg-muted rounded-lg border border-border p-4 space-y-3">
+                      {video.result.summary && (
+                        <p className="text-sm text-muted-foreground leading-relaxed">{video.result.summary}</p>
+                      )}
+                      {video.result.mvk && video.result.mvk.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {video.result.mvk.map((kw, i) => (
+                            <span key={i} className="text-xs bg-primary/20 text-primary font-medium rounded-full px-2.5 py-1">
+                              ★ {kw}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {video.result.keywords && video.result.keywords.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {video.result.keywords
+                            .filter(kw => !video.result!.mvk?.includes(kw))
+                            .map((kw, i) => (
+                              <span key={i} className="text-xs bg-primary/10 text-primary rounded-full px-2.5 py-1">
+                                {kw}
+                              </span>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <Separator className="bg-border" />
+                </>
+              )}
 
               {/* 전사 세그먼트 */}
               <div>

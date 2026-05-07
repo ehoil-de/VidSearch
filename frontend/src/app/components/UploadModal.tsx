@@ -24,6 +24,7 @@ export interface UploadOptions {
   transcribe: boolean;
   audioFormat: 'mp3' | 'wav';
   language: string;
+  analysisLanguage: string;
   prompt: string;
   note: string;
 }
@@ -38,14 +39,16 @@ export function UploadModal({ file, onConfirm, onCancel }: UploadModalProps) {
   const [transcribe, setTranscribe] = useState(true);
   const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav'>('mp3');
   const [language, setLanguage] = useState("en");
+  const [analysisLanguage, setAnalysisLanguage] = useState("en");
   const [prompt, setPrompt] = useState("");
   const [note, setNote] = useState("");
 
   const handleConfirm = () => {
-    onConfirm({ transcribe, audioFormat, language, prompt, note });
+    onConfirm({ transcribe, audioFormat, language, analysisLanguage, prompt, note });
     setTranscribe(true);
     setAudioFormat('mp3');
     setLanguage("en");
+    setAnalysisLanguage("en");
     setPrompt("");
     setNote("");
   };
@@ -96,12 +99,26 @@ export function UploadModal({ file, onConfirm, onCancel }: UploadModalProps) {
                 </div>
               </div>
 
-              {/* 언어 선택 */}
+              {/* 전사 언어 */}
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">언어</label>
+                <label className="text-sm font-medium">전사 언어</label>
                 <select
                   value={language}
                   onChange={(e) => setLanguage(e.target.value)}
+                  className="w-full h-9 px-3 rounded-md border border-border bg-background text-sm focus:outline-none focus:ring-1 focus:ring-primary/50"
+                >
+                  {LANGUAGES.map(lang => (
+                    <option key={lang.code} value={lang.code}>{lang.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 요약/키워드 언어 */}
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">요약/키워드 언어</label>
+                <select
+                  value={analysisLanguage}
+                  onChange={(e) => setAnalysisLanguage(e.target.value)}
                   className="w-full h-9 px-3 rounded-md border border-border bg-background text-sm focus:outline-none focus:ring-1 focus:ring-primary/50"
                 >
                   {LANGUAGES.map(lang => (
