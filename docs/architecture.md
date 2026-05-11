@@ -3,8 +3,8 @@
 ## TL;DR
 
 - 현재 시스템은 FastAPI 기반 업로드 API와 worker 파이프라인이 연결된 구조다.
-- 영상 업로드 → 썸네일/오디오 추출 → Whisper 전사 → PostgreSQL 저장까지 end-to-end로 동작한다.
-- LLM 요약/키워드 생성, 백엔드 검색 API, 클립 저장이 다음 단계다.
+- 영상 업로드 → 썸네일/오디오 추출 → 청크 분할 → 병렬 Whisper 전사 → GPT LLM 분석 → PostgreSQL 저장까지 end-to-end로 동작한다.
+- 백엔드 검색 API, 클립 저장, 클라우드 연동이 다음 단계다.
 
 ## 현재 상태
 
@@ -12,16 +12,15 @@
 
 - `backend/api/main.py` — 업로드, 분석 상태 폴링, 썸네일 서빙 API
 - `backend/worker/worker.py` — async 파이프라인 함수 및 CLI 엔트리포인트
-- `backend/worker/services/media.py` — 메타데이터 추출, 오디오 추출, 썸네일 추출
+- `backend/worker/services/media.py` — 메타데이터 추출, 오디오 추출/청크 분할, 썸네일 추출
 - `backend/worker/services/transcription.py` — Whisper 전사
-- `frontend/` — 업로드, 분석 진행, 라이브러리, 검색, 상세 모달
+- `backend/worker/services/analysis.py` — GPT-4.1-mini 기반 요약/키워드/MVK 분석
+- `frontend/` — 업로드, 분석 진행, 라이브러리, 검색, 상세 모달, AI 요약 팝오버
 
 현재 아직 없는 것:
 
-- LLM 요약 및 키워드 생성
-- 백엔드 기반 검색 API
-- 25MB 초과 오디오 분할 처리
-- 클립 저장 및 공유 기능
+- 백엔드 기반 검색 API (현재 프론트엔드 클라이언트 사이드 필터링)
+- 클립 저장 및 공유 기능 (DB 모델만 존재)
 - 클라우드 저장소 연동
 
 ## 목표 아키텍처
@@ -105,8 +104,9 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 |------|------|------|
 | id | UUID PK | 고유 식별자 |
 | video_id | UUID FK | videos.id 참조 |
-| summary | TEXT | LLM 생성 요약 |
-| keywords | TEXT[] | LLM 생성 키워드 목록 |
+| summary | TEXT | LLM 생성 요약 (최대 5문장) |
+| keywords | TEXT[] | LLM 생성 키워드 목록 (최대 10개) |
+| mvk | TEXT[] | 가장 중요한 키워드 3개 (Most Valuable Keywords) |
 | created_at | TIMESTAMP | 생성 시각 |
 
 **clips** (videos 1:N, ON DELETE CASCADE)
@@ -139,9 +139,8 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 
 ## 다음 단계
 
-- LLM 요약 및 키워드 생성
-- 25MB 초과 오디오 분할 처리 (무음 구간 기준 청크 분할)
 - 백엔드 기반 세그먼트 검색 API
+- pgvector 의미 검색 (`segments`에 `embedding vector(1536)` 컬럼 추가)
 - 클립 저장 및 공유 기능
 - 클라우드 저장소 연동 — Dropbox (1차), Vimeo (2차), Google Drive (3차)
   - 영상 파일을 직접 저장하지 않고 위치 정보(`source_cloud`, `source_url`)만 참조

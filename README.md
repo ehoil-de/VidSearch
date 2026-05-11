@@ -15,8 +15,10 @@ VidSearch는 이 문제를 해결하기 위해, 영상의 음성을 텍스트와
 
 - Python 기반 로컬 비디오 처리
 - `ffprobe` 기반 메타데이터 추출
-- `ffmpeg` 기반 오디오 추출 및 썸네일 추출 (5초 시점)
+- `ffmpeg` 기반 오디오 추출(MP3/WAV 선택) 및 썸네일 추출 (5초 시점)
+- 긴 영상 대응을 위한 청크 분할 + 병렬 Whisper 전사 (30초 overlap 이음새 처리)
 - OpenAI Whisper API 기반 음성 전사 및 구간별 타임스탬프 저장
+- GPT-4.1-mini 기반 LLM 분석 — 요약, 키워드, MVK(핵심 키워드 3개) 생성
 - 비동기 처리를 지원하는 worker 파이프라인 및 CLI 엔트리포인트
 - 영상 업로드 및 분석 상태 폴링을 지원하는 FastAPI 앱
 - 업로드, 분석 진행, 라이브러리, 검색, 상세 모달을 갖춘 React + Vite 프론트엔드
@@ -37,21 +39,25 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 
 - 로컬 비디오 파일을 읽는 worker 중심 파이프라인 구현
 - `ffprobe`를 사용한 구조화된 비디오 메타데이터 추출
-- `ffmpeg`를 사용한 `16 kHz` 모노 `wav` 오디오 추출
+- `ffmpeg`를 사용한 `16 kHz` 모노 오디오 추출 (MP3 32kbps / WAV PCM 선택)
 - `ffmpeg`를 사용한 썸네일 이미지 추출 (5초 시점 jpg)
+- MP3 80분 / WAV 9분 단위 청크 분할 + 30초 overlap 이음새 처리
+- 최대 4개 병렬 Whisper 전사, overlap 구간 문장 경계 기반 병합
 - OpenAI Whisper API를 사용한 음성 전사 및 구간별 타임스탬프 저장 (DB 저장, 파일 병행 출력)
+- GPT-4.1-mini 기반 LLM 분석 — 요약(최대 5문장), 키워드(최대 10개), MVK(핵심 키워드 3개) 생성
 - async 함수 기반 worker 파이프라인 리팩터링 (CLI 래퍼 유지)
 - PostgreSQL + SQLAlchemy (async) + Alembic 기반 영속 데이터베이스 구축
-- `POST /videos/analyze` — 파일 업로드 및 백그라운드 분석 시작 (언어, 힌트, 메모 포함)
+- `POST /videos/analyze` — 파일 업로드 및 백그라운드 분석 시작 (오디오 형식, 언어, 분석 언어, 힌트, 메모 포함)
 - `GET /videos/{video_id}/status` — 분석 상태 폴링
 - `GET /videos` — 분석 완료 영상 목록 조회
 - `DELETE /videos/{video_id}` — 영상 및 연관 데이터 삭제
 - `GET /images/{filename}` — 썸네일 정적 파일 서빙
 - CORS 설정 (`http://localhost:5173`)
-- 업로드 전 언어/전사 힌트/영상 메모 입력 모달 구현
+- 업로드 전 오디오 형식/전사 언어/분석 언어/힌트/메모 입력 모달 구현
 - 영상 업로드 및 분석 진행률 표시 프론트엔드 구현
-- 분석 완료 영상 라이브러리 및 전사 내용 검색 구현
-- 영상 상세 모달 (세그먼트 타임스탬프, 메타데이터, 전체 텍스트, 썸네일) 구현
+- 분석 완료 영상 라이브러리 및 전사 내용/파일명 검색 구현
+- 영상 카드에 MVK 키워드 표시 및 AI 요약 팝오버 구현
+- 영상 상세 모달 (AI 요약, 키워드, MVK, 세그먼트 타임스탬프, 메타데이터, 전체 텍스트, 썸네일) 구현
 - 영상 삭제 확인 다이얼로그 구현
 - `make dev` / `make install` 포함 Makefile 정비
 
@@ -62,10 +68,12 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 > 로컬 비디오 파일 (업로드)
 > -> `ffprobe` 메타데이터 추출
 > -> `ffmpeg` 썸네일 추출 (5초 시점)
-> -> `ffmpeg` 오디오 추출
-> -> Whisper 전사 → PostgreSQL DB 저장 (segments, full_text)
-> -> API 응답 (thumbnail_url, segments, metadata)
-> -> 이후 LLM 요약 / 검색 단계로 확장 예정
+> -> `ffmpeg` 오디오 추출 (MP3 32kbps mono or WAV PCM)
+> -> 긴 영상: MP3 80분 / WAV 9분 단위 청크 분할 (30초 overlap)
+> -> 최대 4개 병렬 Whisper 전사 + overlap 구간 문장 경계 기반 병합
+> -> GPT-4.1-mini LLM 분석 (요약, 키워드, MVK)
+> -> PostgreSQL DB 저장 (videos, segments, summaries)
+> -> API 응답 (thumbnail_url, segments, metadata, summary, keywords, mvk)
 
 ---
 
@@ -73,8 +81,9 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 
 **Worker 파이프라인**
 
-- `analyze_video()` async 함수가 메타데이터 추출 → 썸네일 추출 → 오디오 추출 → 전사를 순서대로 수행한다.
+- `analyze_video()` async 함수가 메타데이터 추출 → 썸네일 추출 → 오디오 추출 → 청크 분할 → 병렬 전사 → LLM 분석을 순서대로 수행한다.
 - blocking I/O는 `run_in_executor`로 감싸 이벤트 루프를 블로킹하지 않는다.
+- 오디오 청크는 최대 4개씩 동시에 Whisper에 전송하고, overlap 구간에서 문장 경계를 찾아 자연스럽게 병합한다.
 - CLI 실행 시 `main()`이 `asyncio.run()`으로 해당 함수를 호출하는 래퍼 역할을 한다.
 
 **API 서버**
@@ -94,8 +103,9 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 ## 프로젝트 구조
 
 - `backend/worker/worker.py`: async 파이프라인 함수 및 CLI 엔트리포인트
-- `backend/worker/services/media.py`: 메타데이터 추출, 오디오 변환, 썸네일 추출 로직
+- `backend/worker/services/media.py`: 메타데이터 추출, 오디오 추출/청크 분할, 썸네일 추출 로직
 - `backend/worker/services/transcription.py`: OpenAI Whisper 전사 로직
+- `backend/worker/services/analysis.py`: GPT-4.1-mini 기반 요약/키워드/MVK 분석 로직
 - `backend/api/main.py`: FastAPI 앱 (업로드, 상태 폴링, 목록 조회, 삭제, 썸네일 서빙)
 - `backend/db/models.py`: SQLAlchemy ORM 모델 (Video, Segment, Summary, Clip)
 - `backend/db/database.py`: 비동기 DB 엔진 및 세션 설정
@@ -120,18 +130,15 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 ## 한계
 
 - 현재 파이프라인은 로컬 파일 입력만 지원한다.
-- LLM 요약 및 키워드 생성이 아직 구현되지 않았다.
 - 검색은 클라이언트 사이드 필터링이며 백엔드 검색 API는 미구현이다.
-- OpenAI Whisper API의 25MB 파일 크기 제한으로 긴 영상은 처리되지 않을 수 있다.
+- 클립 저장 및 공유 기능은 DB 모델만 있고 API/UI는 미구현이다.
 
 ---
 
 ## 향후 개선 방향
 
-- LLM 요약 및 키워드 생성 추가
-- 25MB 초과 오디오 분할 처리 (청크 단위 전사 후 결합)
-- 백엔드 기반 전사 내용 검색 API 구현
-- 로컬 파일 외에 클라우드 기반 미디어 소스 지원
+- 백엔드 기반 전사 내용 검색 API 구현 (pgvector 의미 검색 포함)
+- 로컬 파일 외에 클라우드 기반 미디어 소스 지원 (Dropbox → Vimeo → Google Drive 순)
 - 클립 저장 및 조회 기능 구현
 
 ---

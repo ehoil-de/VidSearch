@@ -2,107 +2,116 @@
 
 ## TL;DR
 
-- 현재 동작하는 흐름은 로컬 비디오 -> `ffprobe` 메타데이터 추출 -> `ffmpeg` 오디오/썸네일 추출 -> (옵션) Whisper 전사 -> PostgreSQL 저장이다.
-- 구현 코드는 `backend/worker/services/media.py`, `backend/worker/services/transcription.py`, `backend/worker/worker.py`에 있다.
-- 요약, 잡 오케스트레이션은 아직 계획 단계이다. DB 저장은 구현 완료.
+- 현재 동작하는 흐름은 로컬 비디오 → `ffprobe` 메타데이터 추출 → `ffmpeg` 오디오/썸네일 추출 → 청크 분할 → 병렬 Whisper 전사 → GPT-4.1-mini LLM 분석 → PostgreSQL 저장이다.
+- 구현 코드는 `backend/worker/services/media.py`, `backend/worker/services/transcription.py`, `backend/worker/services/analysis.py`, `backend/worker/worker.py`에 있다.
 
 ## 현재 흐름
 
-현재 파이프라인은 로컬 비디오 파일을 처리하는 작은 worker 중심 흐름으로 구현되어 있다.
+### 1. 메타데이터 추출
 
-1. `backend/uploads/videos/sample_vid.mp4` 같은 로컬 비디오를 읽는다.
-2. `ffprobe`로 메타데이터를 추출한다.
-3. `ffmpeg`로 썸네일 이미지를 추출한다 (5초 시점 jpg, `backend/uploads/images/`에 저장).
-4. `16 kHz` 모노 `wav` 오디오를 추출한다.
-5. `--transcribe` 옵션이 켜진 경우, OpenAI Whisper API로 전사하고 결과를 `.txt`와 `.segments.json`으로 저장한다.
-6. API 경유 시 전사 결과와 메타데이터를 PostgreSQL에 저장한다. CLI 실행 시에는 JSON을 stdout에 출력한다.
+`ffprobe`로 비디오의 포맷/스트림 정보를 JSON으로 읽는다.  
+재생 시간, 코덱, 해상도, FPS, 오디오 유무 등을 정규화해 반환하고 `backend/uploads/metadata/<id>.json`에 저장한다.
 
-현재 구현 위치:
+### 2. 썸네일 추출
 
-- `backend/worker/services/media.py`
-- `backend/worker/services/transcription.py`
-- `backend/worker/worker.py`
+`ffmpeg`로 5초 시점의 프레임 1장을 jpg로 추출한다.  
+영상 길이가 5초 미만이면 0초로 대체한다.  
+결과는 `backend/uploads/images/<id>.jpg`에 저장되며 `/images/<id>.jpg` 경로로 서빙된다.
+
+### 3. 오디오 추출
+
+`ffmpeg`로 전사용 오디오를 생성한다. 업로드 시 포맷을 선택할 수 있다.
+
+| 포맷 | 설정 | 특징 |
+|------|------|------|
+| MP3 (기본) | 32kbps mono 16kHz | 약 87분/20MB. Whisper 25MB 제한에 넉넉 |
+| WAV | PCM s16le mono 16kHz | 무손실, 약 10분/20MB |
+
+### 4. 청크 분할
+
+오디오 길이에 따라 청크로 분할한다.
+
+- MP3: 80분 단위 기준으로 청크 수 계산
+- WAV: 9분 단위 기준으로 청크 수 계산
+- 분할이 필요 없으면(청크 수 1개) 원본 파일 그대로 사용
+- 각 청크 끝에 **30초 overlap**을 추가해 경계 품질 보완
+- 마지막 청크는 overlap 없이 원본 끝까지 포함
+
+청크 파일은 `backend/uploads/audio/<id>/` 하위에 `<id>_chunk00.mp3` 형태로 저장된다.
+
+### 5. 병렬 전사
+
+청크별로 OpenAI Whisper API(`whisper-1`)를 호출한다.  
+**최대 4개 동시** 처리(`asyncio.Semaphore(4)`).
+
+overlap 구간 병합:
+1. 이전 청크 끝부터 30초를 거슬러 올라가 마지막으로 문장 부호(`.!?。！？…`)로 끝나는 세그먼트를 찾는다.
+2. 해당 지점(cutoff)까지만 이전 청크 결과를 채택한다.
+3. 현재 청크는 cutoff 이후부터 채택한다.
+
+결과는 `backend/uploads/transcripts/txt/<id>/merged.txt`와 `backend/uploads/transcripts/segments/<id>/merged.segments.json`에 저장된다.  
+청크가 여러 개인 경우 `chunk_00.txt`, `chunk_00.segments.json` 형태로 청크별 파일도 함께 저장된다.
+
+### 6. LLM 분석
+
+전사 완료 후 GPT-4.1-mini로 분석을 수행한다.
+
+| 출력 | 설명 |
+|------|------|
+| `summary` | 최대 5문장 요약 |
+| `keywords` | 최대 10개 핵심 키워드 |
+| `mvk` | keywords 중 가장 중요한 3개 (Most Valuable Keywords) |
+
+업로드 시 **분석 언어**를 별도로 지정할 수 있어 전사 언어와 다른 언어로 요약/키워드를 생성할 수 있다.  
+응답은 JSON 모드로 보장되며, `summaries` 테이블에 저장된다.
+
+### 7. DB 저장
+
+| 테이블 | 저장 내용 |
+|--------|-----------|
+| `videos` | 메타데이터, 상태, full_text, thumbnail_url |
+| `segments` | 구간별 타임스탬프와 텍스트 |
+| `summaries` | summary, keywords, mvk |
+
+---
 
 ## 입력과 출력
 
-현재 입력:
+입력:
+- 로컬 비디오 파일 (MP4, MOV, AVI, MKV, WebM)
 
-- 로컬 비디오 파일 경로
+파일 출력:
+- `backend/uploads/metadata/<id>.json`: 비디오 메타데이터
+- `backend/uploads/audio/<id>.mp3` or `.wav`: 추출된 오디오
+- `backend/uploads/audio/<id>/`: 청크 오디오 파일 (긴 영상)
+- `backend/uploads/images/<id>.jpg`: 썸네일 이미지
+- `backend/uploads/transcripts/txt/<id>/merged.txt`: 전사 텍스트
+- `backend/uploads/transcripts/segments/<id>/merged.segments.json`: 구간별 타임스탬프
 
-현재 출력:
+DB 출력:
+- `videos`, `segments`, `summaries` 테이블
 
-- `backend/uploads/metadata/<video_name>.json`: 재생 시간, 코덱, 해상도, 오디오 존재 여부 등의 비디오 메타데이터
-- `backend/uploads/audio/<video_name>.wav`: 추출된 오디오 파일
-- `backend/uploads/images/<video_name>.jpg`: 추출된 썸네일 이미지 (5초 시점)
-- `backend/uploads/transcripts/txt/<video_name>.txt`: 전사 텍스트 (`--transcribe` 옵션 사용 시)
-- `backend/uploads/transcripts/segments/<video_name>.segments.json`: 구간별 타임스탬프 (`--transcribe` 옵션 사용 시)
-- worker CLI가 출력하는 JSON 결과 (위 경로들과 내용을 모두 포함)
+---
 
-## 현재 단계
+## 요구사항
 
-### 메타데이터 추출
+- `ffprobe`, `ffmpeg` — `PATH`에 있어야 한다
+- `OPENAI_API_KEY` — Whisper 전사 및 GPT LLM 분석에 사용
 
-worker가 `ffprobe`를 사용해 소스 비디오의 구조화된 메타데이터를 수집한다.
+---
 
-### 오디오 추출
+## 실패 지점
 
-worker가 `ffmpeg`를 사용해 전사용으로 적합한 `16 kHz` 모노 `wav` 파일을 생성한다.
-
-### Whisper 전사
-
-`--transcribe` 옵션 사용 시, worker가 OpenAI Whisper API(`whisper-1`)를 호출해 오디오를 전사한다.
-결과는 두 가지 형태로 `backend/uploads/transcripts/` 아래 하위 폴더에 분리 저장된다.
-
-- `txt/<video_name>.txt`: 사람이 읽기 쉬운 텍스트
-- `segments/<video_name>.segments.json`: 구간별 시작/종료 타임스탬프와 텍스트
-
-API 경유 시에는 위 파일과 함께, 전사 결과를 PostgreSQL의 `videos.full_text` 및 `segments` 테이블에도 저장한다.
-
-## 오디오 추출 관련 추후 고려사항
-
-### 포맷 변경 (WAV → MP3)
-
-현재는 WAV(무압축 PCM)로 추출하고 있다.
-WAV는 무손실이지만 파일 크기가 크기 때문에, 영상이 길어지면 OpenAI API의 25MB 파일 크기 제한에 걸릴 수 있다.
-
-MP3로 바꾸면 같은 16kHz mono 기준으로 약 1/10 크기로 줄어든다.
-Whisper는 음성 인식 목적이라 MP3 손실 압축이 전사 정확도에 실질적인 영향을 주지 않는다.
-단, 현재 샘플 영상 수준에서는 문제가 없어 당장 변경하지 않고 추후 긴 영상 지원 시점에 함께 고려한다.
-
-### 긴 영상 분할 처리
-
-25MB 제한을 초과하는 긴 영상은 오디오를 청크 단위로 분할해 전사한 뒤 결과를 합치는 방식이 필요하다.
-단순히 파일 크기로 자르면 문장 중간에서 잘려 경계 부분의 전사 품질이 떨어질 수 있다.
-ffmpeg의 `silencedetect` 필터로 무음 구간을 감지해 자연스러운 경계에서 분할하는 방식을 도입할 예정이다.
+- 비디오 파일 없거나 경로 잘못된 경우
+- 오디오 트랙이 없는 영상 (`has_audio = false`)
+- ffprobe / ffmpeg 실행 실패
+- `OPENAI_API_KEY` 미설정
+- 전사 결과가 빈 텍스트인 경우
 
 ---
 
 ## 계획된 단계
 
-아래 단계들은 목표 파이프라인에 포함되지만 아직 구현되지 않았다.
-
-- **클라우드 연동 및 asset 등록**: 사용자가 Dropbox, Vimeo 등 기존 클라우드 저장소의 영상을 직접 등록. 영상 파일을 중복 저장하지 않고 위치 정보(`source_cloud`, `source_url`)를 참조하는 방식으로 관리. 지원 순서: Dropbox (1차) → Vimeo (2차) → Google Drive (3차).
-- **분석 잡 생성**: 등록된 asset에 대한 처리 작업을 비동기로 큐에 추가.
-- **LLM 요약 및 키워드 생성**: OpenAI API를 활용해 영상 전체 내용을 요약하고 검색에 활용할 키워드를 생성.
-- **25MB 초과 오디오 분할 처리**: 긴 영상의 오디오를 무음 구간 기준으로 분할해 청크 단위로 전사한 뒤 타임스탬프 오프셋을 보정해 결합.
-- **검색 기능**: 저장된 자막, 요약, 키워드를 대상으로 키워드 또는 문장 입력으로 관련 구간을 탐색.
-- **클립 저장 및 공유**: 검색 결과에서 원하는 timestamp 구간을 클립으로 저장하고 링크 기반으로 공유.
-
-## 실패 지점
-
-현재 구현 범위에서 예상되는 주요 실패 지점은 다음과 같다.
-
-- 비디오 파일이 없거나 경로가 잘못된 경우
-- 지원하지 않거나 손상된 미디어인 경우
-- `ffprobe` 실행 실패
-- `ffmpeg` 실행 실패
-- 사용할 수 있는 오디오가 없는 비디오인 경우
-
-## 요구사항
-
-현재 worker는 시스템에 설치된 아래 바이너리에 의존한다.
-
-- `ffprobe`
-- `ffmpeg`
-
-둘 중 하나라도 `PATH`에 없으면 실행 시 실패한다.
+- **클라우드 연동**: Dropbox, Vimeo, Google Drive 영상을 파일 복사 없이 위치 정보만 참조해 처리
+- **백엔드 검색 API**: segments 테이블 기반 키워드 검색, 추후 pgvector 의미 검색
+- **클립 저장**: 타임스탬프 구간만 DB에 참조 저장, 공유 링크 발급

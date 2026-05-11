@@ -30,7 +30,9 @@ Content-Type: multipart/form-data
 |------|------|------|------|
 | `file` | File | Y | 영상 파일 (MP4, MOV, AVI, MKV, WebM) |
 | `transcribe` | bool | N | 전사 수행 여부 (기본값: `true`) |
+| `audio_format` | string | N | 오디오 추출 포맷 — `mp3`(기본값, 권장) 또는 `wav` (`transcribe=true` 시 유효) |
 | `language` | string | N | 전사 언어 코드 (기본값: `en`, `transcribe=true` 시 유효) |
+| `analysis_language` | string | N | 요약/키워드 생성 언어 코드 (기본값: `en`, `transcribe=true` 시 유효) |
 | `prompt` | string | N | 전사 힌트 — 고유명사/도메인 용어 인식 보조 (`transcribe=true` 시 유효) |
 | `note` | string | N | 영상 메모 — summaries 테이블에 저장 (`transcribe=false` 시 유효) |
 
@@ -87,6 +89,9 @@ uploading → extracting → transcribing → completed
       }
     ],
     "thumbnail_url": "/images/abc123.jpg",
+    "summary": "이 영상은 ...",
+    "keywords": ["키워드1", "키워드2"],
+    "mvk": ["핵심1", "핵심2", "핵심3"],
     "metadata": {
       "duration": 120.5,
       "codec": "h264",
@@ -164,6 +169,9 @@ uploading → extracting → transcribing → completed
         }
       ],
       "thumbnail_url": "/images/abc123.jpg",
+      "summary": "이 영상은 ...",
+      "keywords": ["키워드1", "키워드2"],
+      "mvk": ["핵심1", "핵심2", "핵심3"],
       "metadata": {
         "duration": 120.5,
         "codec": "h264",
