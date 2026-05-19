@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-- 현재 동작하는 흐름은 로컬 비디오 → `ffprobe` 메타데이터 추출 → `ffmpeg` 오디오/썸네일 추출 → 청크 분할 → 병렬 Whisper 전사 → GPT-4.1-mini LLM 분석 → PostgreSQL 저장이다.
+- 현재 동작하는 흐름은 로컬 비디오 또는 Dropbox 경로 → `ffprobe` 메타데이터 추출 → `ffmpeg` 오디오/썸네일 추출 → 청크 분할 → 병렬 Whisper 전사 → GPT-4.1-mini LLM 분석 → PostgreSQL 저장이다.
 - 구현 코드는 `backend/worker/services/media.py`, `backend/worker/services/transcription.py`, `backend/worker/services/analysis.py`, `backend/worker/worker.py`에 있다.
 
 ## 현재 흐름
@@ -72,6 +72,23 @@ overlap 구간 병합:
 | `videos` | 메타데이터, 상태, full_text, thumbnail_url |
 | `segments` | 구간별 타임스탬프와 텍스트 |
 | `summaries` | summary, keywords, mvk |
+| `cloud_tokens` | Dropbox OAuth 토큰 및 계정 정보 |
+
+### 8. DB 기반 검색
+
+분석이 완료된 후 프론트엔드는 `/search?q=...`를 호출해 PostgreSQL에서 직접 검색할 수 있다.
+
+현재 검색 대상:
+- `videos.filename`
+- `segments.text`
+- `summaries.keywords`
+- `summaries.mvk`
+
+현재 검색 방식:
+- PostgreSQL `ILIKE` 기반 문자열 검색
+- `completed` 상태 영상만 대상
+- 결과는 영상별로 그룹핑
+- 각 결과마다 `matched_segments`, `matched_keywords`, `match_types` 반환
 
 ---
 
@@ -79,6 +96,7 @@ overlap 구간 병합:
 
 입력:
 - 로컬 비디오 파일 (MP4, MOV, AVI, MKV, WebM)
+- Dropbox 파일 경로 (`/dropbox/analyze` 경유)
 
 파일 출력:
 - `backend/uploads/metadata/<id>.json`: 비디오 메타데이터
@@ -89,7 +107,7 @@ overlap 구간 병합:
 - `backend/uploads/transcripts/segments/<id>/merged.segments.json`: 구간별 타임스탬프
 
 DB 출력:
-- `videos`, `segments`, `summaries` 테이블
+- `videos`, `segments`, `summaries`, `cloud_tokens` 테이블
 
 ---
 
@@ -112,6 +130,6 @@ DB 출력:
 
 ## 계획된 단계
 
-- **클라우드 연동**: Dropbox, Vimeo, Google Drive 영상을 파일 복사 없이 위치 정보만 참조해 처리
-- **백엔드 검색 API**: segments 테이블 기반 키워드 검색, 추후 pgvector 의미 검색
+- **클라우드 연동 확장**: Vimeo, Google Drive
+- **검색 고도화**: pgvector 의미 검색, 랭킹 개선, 하이라이팅
 - **클립 저장**: 타임스탬프 구간만 DB에 참조 저장, 공유 링크 발급

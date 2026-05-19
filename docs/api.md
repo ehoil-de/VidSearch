@@ -7,6 +7,7 @@
 - **인증**: 없음 (MVP)
 - **파일 업로드**: `multipart/form-data`
 - **CORS**: `http://localhost:5173` 허용
+- **클라우드 연동**: Dropbox OAuth 지원 (MVP, 단일 사용자 기준)
 
 ---
 
@@ -98,7 +99,8 @@ uploading → extracting → transcribing → completed
       "width": 1920,
       "height": 1080,
       "has_audio": true,
-      "source_path": "/tmp/vidsearch/abc123.mp4"
+      "source_path": "/tmp/vidsearch/abc123.mp4",
+      "source_cloud": null
     }
   }
 }
@@ -178,7 +180,8 @@ uploading → extracting → transcribing → completed
         "width": 1920,
         "height": 1080,
         "has_audio": true,
-        "source_path": "/tmp/vidsearch/abc123.mp4"
+        "source_path": "/tmp/vidsearch/abc123.mp4",
+        "source_cloud": null
       }
     }
   }
@@ -187,19 +190,102 @@ uploading → extracting → transcribing → completed
 
 ---
 
-### 검색
+### Dropbox 연동
 
-#### `GET /search`
+#### `GET /auth/dropbox/connect`
 
-전사된 세그먼트에서 키워드를 검색한다. 매칭된 구간의 타임스탬프와 텍스트를 반환한다.
+Dropbox OAuth 인증 페이지로 리다이렉트한다.
 
-> 🚧 미구현 (예정)
+#### `GET /auth/dropbox/callback`
+
+Dropbox에서 전달한 `code`로 토큰을 교환하고 `cloud_tokens` 테이블에 저장한 뒤 프론트엔드로 리다이렉트한다.
+
+#### `GET /auth/dropbox/status`
+
+현재 Dropbox 연결 상태를 반환한다.
+
+**응답** `200 OK`
+
+```json
+{
+  "connected": true,
+  "configured": true,
+  "account_name": "Jane Doe",
+  "account_id": "dbid:xxx"
+}
+```
+
+#### `DELETE /auth/dropbox/disconnect`
+
+저장된 Dropbox 토큰을 삭제한다.
+
+#### `GET /dropbox/files`
+
+Dropbox 폴더와 영상 파일 목록을 반환한다. 현재는 `mp4`, `mov`, `avi`, `mkv`, `webm`만 분석 대상으로 노출한다.
 
 **쿼리 파라미터**
 
 | 파라미터 | 타입 | 설명 |
 |---------|------|------|
-| `q` | string | 검색 키워드 |
+| `path` | string | 조회할 Dropbox 경로. 루트는 빈 문자열 |
+
+**응답** `200 OK`
+
+```json
+{
+  "entries": [
+    { "type": "folder", "name": "Projects", "path": "/projects" },
+    { "type": "file", "name": "sample.mp4", "path": "/projects/sample.mp4", "size": 10485760 }
+  ]
+}
+```
+
+#### `POST /dropbox/analyze`
+
+Dropbox 경로를 받아 영상 분석을 시작한다. 서버는 임시 재생 링크를 발급받아 `/tmp/vidsearch`에 다운로드한 뒤 기존 worker 파이프라인으로 분석한다.
+
+**요청**
+
+```
+Content-Type: multipart/form-data
+```
+
+| 필드 | 타입 | 필수 | 설명 |
+|------|------|------|------|
+| `dropbox_path` | string | Y | Dropbox 내부 영상 파일 경로 |
+| `transcribe` | bool | N | 전사 수행 여부 (기본값: `true`) |
+| `audio_format` | string | N | `mp3` 또는 `wav` |
+| `language` | string | N | 전사 언어 코드 |
+| `analysis_language` | string | N | 요약/키워드 생성 언어 코드 |
+| `prompt` | string | N | 전사 힌트 |
+| `note` | string | N | 전사를 끈 경우 저장할 메모 |
+
+**응답** `200 OK`
+
+```json
+{
+  "video_id": "abc123"
+}
+```
+
+---
+
+### 검색
+
+#### `GET /search`
+
+DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 PostgreSQL `ILIKE` 기반 문자열 검색이며 다음 필드를 대상으로 한다.
+
+- `videos.filename`
+- `segments.text`
+- `summaries.keywords`
+- `summaries.mvk`
+
+**쿼리 파라미터**
+
+| 파라미터 | 타입 | 설명 |
+|---------|------|------|
+| `q` | string | 검색 키워드 또는 구문 |
 
 **응답** `200 OK`
 
@@ -208,15 +294,47 @@ uploading → extracting → transcribing → completed
   {
     "video_id": "abc123",
     "filename": "sample.mp4",
-    "segment": {
-      "id": 5,
-      "start": 32.1,
-      "end": 35.8,
-      "text": "키워드가 포함된 문장"
-    }
+    "file_size": 10485760,
+    "status": "completed",
+    "result": {
+      "text": "전체 전사 텍스트",
+      "segments": [
+        {
+          "id": 0,
+          "start": 0.0,
+          "end": 3.5,
+          "text": "안녕하세요"
+        }
+      ],
+      "thumbnail_url": "/images/abc123.jpg",
+      "summary": "이 영상은 ...",
+      "keywords": ["키워드1", "키워드2"],
+      "mvk": ["핵심1", "핵심2", "핵심3"],
+      "metadata": {
+        "duration": 120.5,
+        "codec": "h264",
+        "width": 1920,
+        "height": 1080,
+        "has_audio": true,
+        "source_path": "/projects/sample.mp4",
+        "source_cloud": "dropbox"
+      }
+    },
+    "match_types": ["segment", "keyword"],
+    "matched_keywords": ["키워드1"],
+    "matched_segments": [
+      {
+        "id": 5,
+        "start": 32.1,
+        "end": 35.8,
+        "text": "키워드가 포함된 문장"
+      }
+    ]
   }
 ]
 ```
+
+검색 결과는 세그먼트 raw list가 아니라 **영상별로 그룹핑**된다. 프론트엔드는 `matched_segments`로 매칭된 모든 구간을 표시하고, 상세 모달에서는 `result.segments` 전체를 그대로 사용한다.
 
 ---
 
@@ -250,5 +368,7 @@ uploading → extracting → transcribing → completed
 | 상태 코드 | 설명 |
 |-----------|------|
 | `400` | 잘못된 요청 (지원하지 않는 파일 형식 등) |
+| `401` | Dropbox 인증 없음 또는 만료 |
 | `404` | 리소스를 찾을 수 없음 |
+| `503` | Dropbox 앱 설정 누락 |
 | `500` | 서버 내부 오류 (ffmpeg 실패, Whisper API 오류 등) |

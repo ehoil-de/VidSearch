@@ -3,25 +3,26 @@
 ## TL;DR
 
 - 현재 시스템은 FastAPI 기반 업로드 API와 worker 파이프라인이 연결된 구조다.
-- 영상 업로드 → 썸네일/오디오 추출 → 청크 분할 → 병렬 Whisper 전사 → GPT LLM 분석 → PostgreSQL 저장까지 end-to-end로 동작한다.
-- 백엔드 검색 API, 클립 저장, 클라우드 연동이 다음 단계다.
+- 로컬 업로드와 Dropbox 경로 선택 모두 같은 분석 파이프라인으로 연결된다.
+- 영상 업로드/Dropbox 선택 → 썸네일/오디오 추출 → 청크 분할 → 병렬 Whisper 전사 → GPT LLM 분석 → PostgreSQL 저장까지 end-to-end로 동작한다.
+- 백엔드 검색 API는 구현됐고, 클립 저장과 추가 클라우드 연동이 다음 단계다.
 
 ## 현재 상태
 
 구현된 구성요소:
 
 - `backend/api/main.py` — 업로드, 분석 상태 폴링, 썸네일 서빙 API
+- `backend/api/dropbox.py` — Dropbox OAuth, 파일 목록, Dropbox 분석 시작 API
 - `backend/worker/worker.py` — async 파이프라인 함수 및 CLI 엔트리포인트
 - `backend/worker/services/media.py` — 메타데이터 추출, 오디오 추출/청크 분할, 썸네일 추출
 - `backend/worker/services/transcription.py` — Whisper 전사
 - `backend/worker/services/analysis.py` — GPT-4.1-mini 기반 요약/키워드/MVK 분석
-- `frontend/` — 업로드, 분석 진행, 라이브러리, 검색, 상세 모달, AI 요약 팝오버
+- `frontend/` — 업로드, Dropbox 브라우저, 분석 진행, 라이브러리, 검색, 상세 모달, AI 요약 팝오버
 
 현재 아직 없는 것:
 
-- 백엔드 기반 검색 API (현재 프론트엔드 클라이언트 사이드 필터링)
 - 클립 저장 및 공유 기능 (DB 모델만 존재)
-- 클라우드 저장소 연동
+- Vimeo / Google Drive 연동
 
 ## 목표 아키텍처
 
@@ -36,7 +37,7 @@
 각 역할은 다음과 같다.
 
 - API는 업로드나 소스 참조를 받고 빠르게 응답한다.
-- Storage는 원본 미디어를 보관한다. 영상 파일을 직접 중복 저장하지 않고, 기존 클라우드 저장소의 위치 정보를 참조하는 방식을 적용한다. 지원 예정 클라우드: Dropbox (1차), Vimeo (2차), Google Drive (3차).
+- Storage는 원본 미디어를 보관한다. 현재는 로컬 업로드를 직접 받거나 Dropbox의 경로 참조를 등록한 뒤, 분석 시에만 임시 파일로 다운로드한다. 지원 예정 클라우드: Vimeo (2차), Google Drive (3차).
 - Worker는 시간이 오래 걸리는 미디어 분석을 수행한다.
 - Database는 구조화된 결과와 처리 상태를 저장한다.
 - Frontend는 검색과 타임스탬프 이동 기능을 제공한다.
@@ -72,8 +73,8 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 | full_text | TEXT | 전체 전사 텍스트 |
 | thumbnail_url | TEXT | 썸네일 경로 |
 | source_path | TEXT | 로컬 원본 경로 (참조용) |
-| source_url | TEXT | 클라우드 URL (나중에) |
-| source_cloud | TEXT | 클라우드 종류 (google_drive / dropbox / s3 등, 나중에) |
+| source_url | TEXT | 클라우드 원본 경로/URL |
+| source_cloud | TEXT | 클라우드 종류 (`dropbox`, 향후 `vimeo`, `google_drive` 등) |
 | duration | FLOAT | 재생 시간 (초) |
 | codec | TEXT | 비디오 코덱 |
 | width | INT | 해상도 가로 |
@@ -121,6 +122,20 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 
 - 실제 파일을 저장하지 않고 원본 영상의 타임스탬프 구간만 참조
 
+**cloud_tokens**
+
+| 컬럼 | 타입 | 설명 |
+|------|------|------|
+| id | UUID PK | 고유 식별자 |
+| provider | TEXT | 클라우드 제공자 (`dropbox`) |
+| user_id | UUID nullable | 멀티유저 확장 대비용, 현재는 미사용 |
+| access_token | TEXT | 현재 access token |
+| refresh_token | TEXT | refresh token |
+| account_id | TEXT | Dropbox account id |
+| account_name | TEXT | Dropbox 표시 이름 |
+| created_at | TIMESTAMP | 생성 시각 |
+| updated_at | TIMESTAMP | 수정 시각 |
+
 ### 확장 계획
 
 - **users 테이블**: 로그인 기능 추가 시 `videos`에 `user_id FK` 컬럼 추가
@@ -128,7 +143,8 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 
 ## 검색 및 클립 설계 방향
 
-검색은 `segments` 테이블을 대상으로 키워드 매칭 또는 벡터 유사도로 동작한다.
+현재 검색은 `videos.filename`, `segments.text`, `summaries.keywords`, `summaries.mvk`를 대상으로 PostgreSQL `ILIKE` 매칭으로 동작한다.
+검색 결과는 세그먼트 raw list가 아니라 영상별로 그룹핑되며, 각 영상 아래에 매칭된 모든 세그먼트와 키워드를 함께 표시한다.
 검색 결과는 해당 구간의 타임스탬프와 연결되며, 사용자는 원하는 구간을 클립으로 저장할 수 있다.
 클립은 실제 파일을 저장하지 않고 원본 영상의 위치 정보와 시작/종료 타임스탬프만 참조한다.
 
@@ -139,11 +155,10 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 
 ## 다음 단계
 
-- 백엔드 기반 세그먼트 검색 API
 - pgvector 의미 검색 (`segments`에 `embedding vector(1536)` 컬럼 추가)
 - 클립 저장 및 공유 기능
-- 클라우드 저장소 연동 — Dropbox (1차), Vimeo (2차), Google Drive (3차)
-  - 영상 파일을 직접 저장하지 않고 위치 정보(`source_cloud`, `source_url`)만 참조
+- 클라우드 저장소 연동 확장 — Vimeo (2차), Google Drive (3차)
+  - 현재 Dropbox는 OAuth + 파일 선택 + 분석 시작까지 구현
+  - 분석 시에는 임시 다운로드 후 worker에 전달
   - 사용자가 OAuth로 계정 연동 후 파일 선택 → 분석 시작
-  - Dropbox: `files_get_temporary_link()`로 비공개 파일도 재생 URL 발급 가능
   - Vimeo: 영상 특화 플랫폼, 자체 스트리밍 URL 및 썸네일 제공

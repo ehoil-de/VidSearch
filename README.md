@@ -14,6 +14,7 @@ VidSearch는 이 문제를 해결하기 위해, 영상의 음성을 텍스트와
 현재 버전의 프로젝트는 다음에 집중한다.
 
 - Python 기반 로컬 비디오 처리
+- Dropbox OAuth 기반 클라우드 소스 연결 및 파일 브라우징
 - `ffprobe` 기반 메타데이터 추출
 - `ffmpeg` 기반 오디오 추출(MP3/WAV 선택) 및 썸네일 추출 (5초 시점)
 - 긴 영상 대응을 위한 청크 분할 + 병렬 Whisper 전사 (30초 overlap 이음새 처리)
@@ -21,6 +22,7 @@ VidSearch는 이 문제를 해결하기 위해, 영상의 음성을 텍스트와
 - GPT-4.1-mini 기반 LLM 분석 — 요약, 키워드, MVK(핵심 키워드 3개) 생성
 - 비동기 처리를 지원하는 worker 파이프라인 및 CLI 엔트리포인트
 - 영상 업로드 및 분석 상태 폴링을 지원하는 FastAPI 앱
+- PostgreSQL 기반 검색 API (`filename`, `segments`, `keywords`, `mvk`)
 - 업로드, 분석 진행, 라이브러리, 검색, 상세 모달을 갖춘 React + Vite 프론트엔드
 
 **이 프로젝트는 현재 진행 중이다.**
@@ -50,12 +52,18 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `POST /videos/analyze` — 파일 업로드 및 백그라운드 분석 시작 (오디오 형식, 언어, 분석 언어, 힌트, 메모 포함)
 - `GET /videos/{video_id}/status` — 분석 상태 폴링
 - `GET /videos` — 분석 완료 영상 목록 조회
+- `GET /search` — 파일명, 세그먼트, 키워드, MVK 기반 DB 검색
 - `DELETE /videos/{video_id}` — 영상 및 연관 데이터 삭제
 - `GET /images/{filename}` — 썸네일 정적 파일 서빙
+- `GET /auth/dropbox/connect` / `callback` / `status` / `disconnect` — Dropbox OAuth 연결 관리
+- `GET /dropbox/files` — Dropbox 폴더 및 영상 파일 목록 조회
+- `POST /dropbox/analyze` — Dropbox 영상 선택 후 백그라운드 분석 시작
 - CORS 설정 (`http://localhost:5173`)
 - 업로드 전 오디오 형식/전사 언어/분석 언어/힌트/메모 입력 모달 구현
 - 영상 업로드 및 분석 진행률 표시 프론트엔드 구현
-- 분석 완료 영상 라이브러리 및 전사 내용/파일명 검색 구현
+- Dropbox 파일 브라우저 및 영상 선택 모달 구현
+- 분석 완료 영상 라이브러리 및 DB 기반 검색 구현
+- 검색 결과를 영상별로 그룹핑하고, 매칭된 모든 세그먼트와 키워드 표시
 - 영상 카드에 MVK 키워드 표시 및 AI 요약 팝오버 구현
 - 영상 상세 모달 (AI 요약, 키워드, MVK, 세그먼트 타임스탬프, 메타데이터, 전체 텍스트, 썸네일) 구현
 - 영상 삭제 확인 다이얼로그 구현
@@ -65,14 +73,15 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 
 ## 파이프라인 흐름
 
-> 로컬 비디오 파일 (업로드)
+> 로컬 비디오 파일 업로드 또는 Dropbox 경로 선택
 > -> `ffprobe` 메타데이터 추출
 > -> `ffmpeg` 썸네일 추출 (5초 시점)
 > -> `ffmpeg` 오디오 추출 (MP3 32kbps mono or WAV PCM)
 > -> 긴 영상: MP3 80분 / WAV 9분 단위 청크 분할 (30초 overlap)
 > -> 최대 4개 병렬 Whisper 전사 + overlap 구간 문장 경계 기반 병합
 > -> GPT-4.1-mini LLM 분석 (요약, 키워드, MVK)
-> -> PostgreSQL DB 저장 (videos, segments, summaries)
+> -> PostgreSQL DB 저장 (videos, segments, summaries, cloud_tokens)
+> -> 검색 API (`filename`, `segments`, `keywords`, `mvk`)
 > -> API 응답 (thumbnail_url, segments, metadata, summary, keywords, mvk)
 
 ---
@@ -89,6 +98,8 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 **API 서버**
 
 - `POST /videos/analyze`는 파일을 받아 즉시 `video_id`를 반환하고, `BackgroundTasks`로 분석을 비동기 실행한다.
+- `POST /dropbox/analyze`는 Dropbox 경로를 받아 임시 다운로드 후 동일한 worker 파이프라인으로 분석한다.
+- Dropbox OAuth 토큰은 `cloud_tokens` 테이블에 저장하고, `GET /dropbox/files`로 영상 파일 목록을 조회한다.
 - 분석 상태와 결과는 PostgreSQL에 저장된다. 서버 재시작 후에도 유지된다.
 - 썸네일은 `backend/uploads/images/`에 저장되고 `/images/{filename}` 경로로 서빙된다.
 
@@ -96,7 +107,9 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 
 - 업로드 후 2초 간격으로 `/videos/{video_id}/status`를 폴링한다.
 - 완료 시 영상 라이브러리에 썸네일과 함께 카드가 추가된다.
-- 전사 내용 및 파일명으로 검색이 가능하다.
+- 로컬 업로드와 Dropbox 선택을 동일한 업로드 플로우로 묶는다.
+- 검색어가 비어 있으면 `/videos`, 검색어가 있으면 `/search`를 호출한다.
+- 검색 결과는 영상별로 그룹핑되며, 매칭된 모든 세그먼트와 키워드를 함께 표시한다.
 
 ---
 
@@ -106,8 +119,9 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/worker/services/media.py`: 메타데이터 추출, 오디오 추출/청크 분할, 썸네일 추출 로직
 - `backend/worker/services/transcription.py`: OpenAI Whisper 전사 로직
 - `backend/worker/services/analysis.py`: GPT-4.1-mini 기반 요약/키워드/MVK 분석 로직
-- `backend/api/main.py`: FastAPI 앱 (업로드, 상태 폴링, 목록 조회, 삭제, 썸네일 서빙)
-- `backend/db/models.py`: SQLAlchemy ORM 모델 (Video, Segment, Summary, Clip)
+- `backend/api/main.py`: FastAPI 앱 (업로드, 상태 폴링, 목록 조회, 검색, 삭제, 썸네일 서빙)
+- `backend/api/dropbox.py`: Dropbox OAuth, 파일 브라우징, Dropbox 분석 시작 API
+- `backend/db/models.py`: SQLAlchemy ORM 모델 (Video, Segment, Summary, Clip, CloudToken)
 - `backend/db/database.py`: 비동기 DB 엔진 및 세션 설정
 - `backend/alembic/`: Alembic 마이그레이션 파일
 - `alembic.ini`: Alembic 설정
@@ -120,6 +134,7 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/uploads/images/`: 추출된 썸네일 이미지 출력 위치
 - `backend/requirements.txt`: backend Python 의존성
 - `frontend/`: React + Vite 프론트엔드
+- `frontend/src/app/components/DropboxBrowser.tsx`: Dropbox 파일 탐색 다이얼로그
 - `docs/api.md`: API 명세
 - `docs/pipeline.md`: 현재 파이프라인 개요 (한국어)
 - `docs/architecture.md`: 현재 상태와 목표 아키텍처 개요 (한국어)
@@ -129,16 +144,18 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 
 ## 한계
 
-- 현재 파이프라인은 로컬 파일 입력만 지원한다.
-- 검색은 클라이언트 사이드 필터링이며 백엔드 검색 API는 미구현이다.
+- 현재 클라우드 연동은 Dropbox만 1차 구현되어 있고, Vimeo / Google Drive는 미구현이다.
+- Dropbox 분석은 클라우드 파일을 직접 스트리밍 처리하지 않고 `/tmp/vidsearch`로 임시 다운로드한 뒤 worker에 전달한다.
+- 검색은 PostgreSQL `ILIKE` 기반 문자열 검색이며, 의미 기반 검색(pgvector)이나 랭킹 고도화는 아직 없다.
+- Dropbox 토큰 저장 구조는 단일 사용자 MVP 기준이며, 멀티유저 권한 모델은 없다.
 - 클립 저장 및 공유 기능은 DB 모델만 있고 API/UI는 미구현이다.
 
 ---
 
 ## 향후 개선 방향
 
-- 백엔드 기반 전사 내용 검색 API 구현 (pgvector 의미 검색 포함)
-- 로컬 파일 외에 클라우드 기반 미디어 소스 지원 (Dropbox → Vimeo → Google Drive 순)
+- 검색 랭킹 개선 및 pgvector 기반 의미 검색 추가
+- 클라우드 기반 미디어 소스 확장 (Vimeo → Google Drive 순)
 - 클립 저장 및 조회 기능 구현
 
 ---
@@ -172,12 +189,22 @@ POSTGRES_USER=your_db_user
 POSTGRES_PASSWORD=your_db_password
 POSTGRES_DB=vidsearch_db
 DATABASE_URL=postgresql+asyncpg://your_db_user:your_db_password@localhost/vidsearch_db
+Dropbox_App_Key=...
+Dropbox_App_Secret=...
+DROPBOX_REDIRECT_URI=http://localhost:8000/auth/dropbox/callback
+FRONTEND_URL=http://localhost:5173
 ```
 
 PostgreSQL은 Docker로 실행할 수 있다.
 
 ```bash
 docker compose up -d
+```
+
+스키마가 최신이어야 하므로 Alembic 마이그레이션도 적용해야 한다.
+
+```bash
+backend/.venv/bin/alembic upgrade head
 ```
 
 ### 4. 개발 서버 실행

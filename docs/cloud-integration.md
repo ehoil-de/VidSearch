@@ -1,4 +1,4 @@
-# 클라우드 연동 설계
+# 클라우드 연동 설계 및 현황
 
 ## 개요
 
@@ -13,8 +13,8 @@ VidSearch는 영상 파일을 직접 서버에 저장하지 않고, 사용자의
 
 | 순서 | 플랫폼 | 특징 | 상태 |
 |------|--------|------|------|
-| 1차 | **Dropbox** | 범용 파일 저장소, 비공개 파일 재생 URL 발급 가능 | 이번 학기 구현 예정 |
-| 2차 | **Vimeo** | 영상 특화 플랫폼, 자체 스트리밍 URL 및 썸네일 제공 | 이번 학기 구현 예정 |
+| 1차 | **Dropbox** | 범용 파일 저장소, 비공개 파일 임시 링크 발급 가능 | MVP 구현 완료 |
+| 2차 | **Vimeo** | 영상 특화 플랫폼, 자체 스트리밍 URL 및 썸네일 제공 | 예정 |
 | 3차 | **Google Drive** | 사용자 기반 최대, 비공개 파일 재생 URL 이슈 해결 후 추가 | 추후 |
 
 ### Google Drive를 3차로 미룬 이유
@@ -34,19 +34,28 @@ Google Drive는 비공개 파일에 대한 직접 재생 URL을 발급할 수 �
 1. 사용자가 "Dropbox 연동" 버튼 클릭
 2. Dropbox OAuth2 인증 페이지로 리다이렉트
 3. 사용자가 권한 허용
-4. VidSearch가 액세스 토큰 수신 및 저장 (users 테이블)
+4. VidSearch가 액세스 토큰 / refresh token 수신 및 저장 (`cloud_tokens` 테이블)
 5. 이후 Dropbox 파일 목록 조회 및 영상 선택 가능
 
 **주요 API**
 
 | 기능 | API |
 |------|-----|
-| 파일 목록 조회 | `files_list_folder(path)` |
-| 파일 다운로드 (분석용) | `files_download(path)` |
+| 파일 목록 조회 | `files_list_folder(path)` + `files_list_folder_continue(cursor)` |
+| 파일 다운로드용 임시 링크 발급 | `files_get_temporary_link(path)` |
 | 재생 임시 URL 발급 | `files_get_temporary_link(path)` |
 
-`files_get_temporary_link()`로 비공개 파일도 임시 직접 재생 URL을 발급할 수 있다.
-만료 시간이 있으므로 재생 시마다 새로 발급하는 방식으로 처리한다.
+현재 구현은 `files_get_temporary_link()`로 임시 다운로드 링크를 받아 `/tmp/vidsearch`에 스트리밍 저장한 뒤 worker 파이프라인으로 분석한다.
+분석이 끝나면 임시 파일은 삭제한다.
+
+**현재 구현된 엔드포인트**
+
+- `GET /auth/dropbox/connect`
+- `GET /auth/dropbox/callback`
+- `GET /auth/dropbox/status`
+- `DELETE /auth/dropbox/disconnect`
+- `GET /dropbox/files`
+- `POST /dropbox/analyze`
 
 ---
 
@@ -57,7 +66,7 @@ Google Drive는 비공개 파일에 대한 직접 재생 URL을 발급할 수 �
 1. 사용자가 "Vimeo 연동" 버튼 클릭
 2. Vimeo OAuth2 인증 페이지로 리다이렉트
 3. 사용자가 권한 허용
-4. VidSearch가 액세스 토큰 수신 및 저장 (users 테이블)
+4. VidSearch가 액세스 토큰 수신 및 저장 (향후 `cloud_tokens` 또는 사용자별 토큰 테이블)
 5. 이후 Vimeo 영상 목록 조회 및 선택 가능
 
 **주요 API**
@@ -95,12 +104,13 @@ source_url   = "https://vimeo.com/123456789"
 사용자가 클라우드 계정 연동 (OAuth)
 → 파일 목록 조회 → 영상 선택
 → API가 source_cloud + source_url 등록, Video 레코드 생성
-→ Worker가 클라우드에서 영상 다운로드 (분석용, 임시 저장)
+→ Worker가 클라우드 임시 링크로 영상 다운로드 (분석용, 임시 저장)
 → ffprobe 메타데이터 추출 → ffmpeg 썸네일/오디오 추출
 → Whisper 전사 → LLM 요약/키워드 생성
 → 결과 PostgreSQL 저장, 임시 파일 삭제
-→ 재생 시: 클라우드 임시 URL 발급 → 프론트엔드에서 직접 재생
 ```
+
+현재는 클라우드 원본 영상 재생 UI는 구현하지 않았고, 분석과 메타데이터/전사 탐색에 초점을 둔다.
 
 ---
 
@@ -109,7 +119,7 @@ source_url   = "https://vimeo.com/123456789"
 | 항목 | 내용 |
 |------|------|
 | **액세스 토큰 만료** | Dropbox/Vimeo 토큰 갱신 로직 필요 (refresh token) |
-| **재생 URL 만료** | Dropbox 임시 URL은 만료되므로 재생 시마다 재발급 |
+| **임시 링크 만료** | Dropbox 임시 링크는 만료되므로 분석 시작 시마다 새로 발급 |
 | **대용량 파일 다운로드** | 분석용 임시 다운로드 시 디스크 용량 관리 필요 |
 | **API 요청 제한** | 각 클라우드 API rate limit 고려 |
-| **유저 테이블 의존성** | OAuth 토큰 저장을 위해 users 테이블 구현 선행 필요 |
+| **멀티유저 미지원** | 현재 `cloud_tokens`는 단일 사용자 MVP 기준으로 사용 중 |
