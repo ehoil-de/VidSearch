@@ -33,6 +33,29 @@ UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
 
 
+def _serialize_video_result(video: Video, summary_row: Summary | None, segments: list[Segment]) -> dict:
+    return {
+        "text": video.full_text,
+        "segments": [
+            {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
+            for seg in segments
+        ],
+        "thumbnail_url": video.thumbnail_url,
+        "summary": summary_row.summary if summary_row else None,
+        "keywords": summary_row.keywords if summary_row else [],
+        "mvk": summary_row.mvk if summary_row else [],
+        "metadata": {
+            "duration": video.duration,
+            "codec": video.codec,
+            "width": video.width,
+            "height": video.height,
+            "has_audio": video.has_audio,
+            "source_path": video.source_path,
+            "source_cloud": video.source_cloud,
+        },
+    }
+
+
 # ==========================================
 # 함수명: run_analyze
 # 인자:
@@ -195,25 +218,7 @@ async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
 
         return {
             "status": "completed",
-            "result": {
-                "text": video.full_text,
-                "segments": [
-                    {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
-                    for seg in segments
-                ],
-                "thumbnail_url": video.thumbnail_url,
-                "summary": summary_row.summary if summary_row else None,
-                "keywords": summary_row.keywords if summary_row else [],
-                "mvk": summary_row.mvk if summary_row else [],
-                "metadata": {
-                    "duration": video.duration,
-                    "codec": video.codec,
-                    "width": video.width,
-                    "height": video.height,
-                    "has_audio": video.has_audio,
-                    "source_path": video.source_path,
-                },
-            },
+            "result": _serialize_video_result(video, summary_row, segments),
         }
 
     if video.status == "error":
@@ -254,27 +259,96 @@ async def get_videos(db: AsyncSession = Depends(get_db)):
             "filename": video.filename,
             "file_size": video.filesize,
             "status": video.status,
-            "result": {
-                "text": video.full_text,
-                "segments": [
-                    {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
-                    for seg in segments
-                ],
-                "thumbnail_url": video.thumbnail_url,
-                "summary": summary_row.summary if summary_row else None,
-                "keywords": summary_row.keywords if summary_row else [],
-                "mvk": summary_row.mvk if summary_row else [],
-                "metadata": {
-                    "duration": video.duration,
-                    "codec": video.codec,
-                    "width": video.width,
-                    "height": video.height,
-                    "has_audio": video.has_audio,
-                    "source_path": video.source_path,
-                },
-            },
+            "result": _serialize_video_result(video, summary_row, segments),
         })
 
+    return output
+
+
+@app.get("/search")
+async def search_videos(q: str, db: AsyncSession = Depends(get_db)):
+    query = q.strip()
+    if not query:
+        return []
+
+    pattern = f"%{query}%"
+    query_lower = query.lower()
+
+    completed_videos = (await db.execute(
+        select(Video).where(Video.status == "completed").order_by(Video.created_at.desc())
+    )).scalars().all()
+
+    summaries = (await db.execute(select(Summary))).scalars().all()
+    summaries_by_video = {summary.video_id: summary for summary in summaries}
+
+    matched_segments = (await db.execute(
+        select(Segment).where(Segment.text.ilike(pattern)).order_by(Segment.video_id, Segment.index)
+    )).scalars().all()
+
+    matched_segments_by_video: dict[uuid.UUID, list[Segment]] = {}
+    for segment in matched_segments:
+        matched_segments_by_video.setdefault(segment.video_id, []).append(segment)
+
+    output = []
+    for video in completed_videos:
+        summary_row = summaries_by_video.get(video.id)
+        video_matched_segments = matched_segments_by_video.get(video.id, [])
+
+        matched_keywords: list[str] = []
+        keyword_match = False
+        mvk_match = False
+        if summary_row:
+            for keyword in (summary_row.keywords or []):
+                if query_lower in keyword.lower():
+                    keyword_match = True
+                    if keyword not in matched_keywords:
+                        matched_keywords.append(keyword)
+            for keyword in (summary_row.mvk or []):
+                if query_lower in keyword.lower():
+                    mvk_match = True
+                    if keyword not in matched_keywords:
+                        matched_keywords.append(keyword)
+
+        filename_match = query_lower in video.filename.lower()
+        segment_match = len(video_matched_segments) > 0
+
+        if not (filename_match or segment_match or keyword_match or mvk_match):
+            continue
+
+        all_segments = (await db.execute(
+            select(Segment).where(Segment.video_id == video.id).order_by(Segment.index)
+        )).scalars().all()
+
+        match_types: list[str] = []
+        if filename_match:
+            match_types.append("filename")
+        if segment_match:
+            match_types.append("segment")
+        if keyword_match:
+            match_types.append("keyword")
+        if mvk_match:
+            match_types.append("mvk")
+
+        output.append({
+            "video_id": str(video.id),
+            "filename": video.filename,
+            "file_size": video.filesize,
+            "status": video.status,
+            "result": _serialize_video_result(video, summary_row, all_segments),
+            "match_types": match_types,
+            "matched_keywords": matched_keywords,
+            "matched_segments": [
+                {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
+                for seg in video_matched_segments
+            ],
+        })
+
+    output.sort(
+        key=lambda item: (
+            -len(item["matched_segments"]),
+            0 if "filename" in item["match_types"] else 1,
+        )
+    )
     return output
 
 

@@ -4,6 +4,14 @@ import { Play, Search, Trash2, FileText } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 
+function DropboxIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor">
+      <path d="M6 2L0 6l6 4-6 4 6 4 6-4-6-4 6-4L6 2zm12 0l-6 4 6 4-6 4 6 4 6-4-6-4 6-4-6-4zM6 16.5L12 21l6-4.5-6-4-6 4z" />
+    </svg>
+  );
+}
+
 interface VideoLibraryProps {
   videos: Video[];
   onVideoClick: (video: Video) => void;
@@ -31,24 +39,9 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
   const [deleteTarget, setDeleteTarget] = useState<Video | null>(null);
   const [summaryPopoverId, setSummaryPopoverId] = useState<string | null>(null);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSearchMode = !!searchQuery.trim();
 
   const completedVideos = videos.filter(v => v.status === 'completed' || v.status === 'done');
-
-  const filteredVideos = completedVideos.filter(video => {
-    if (!searchQuery) return true;
-    const query = searchQuery.toLowerCase();
-    return (
-      video.filename.toLowerCase().includes(query) ||
-      video.result?.text.toLowerCase().includes(query) ||
-      video.result?.segments.some(s => s.text.toLowerCase().includes(query))
-    );
-  });
-
-  const getMatchedSegment = (video: Video) => {
-    if (!searchQuery || !video.result) return null;
-    const query = searchQuery.toLowerCase();
-    return video.result.segments.find(s => s.text.toLowerCase().includes(query)) ?? null;
-  };
 
   const handleSummaryMouseEnter = (id: string) => {
     if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
@@ -70,16 +63,20 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
         <div>
           <h2 className="text-3xl tracking-wide mb-1">영상 라이브러리</h2>
           <p className="text-sm text-muted-foreground">
-            {completedVideos.length}개의 분석 완료된 영상
+            {isSearchMode
+              ? `"${searchQuery}" 검색 결과 ${completedVideos.length}개`
+              : `${completedVideos.length}개의 분석 완료된 영상`}
           </p>
           <div className="mt-3 h-0.5 bg-gradient-to-r from-primary/70 via-primary/40 to-transparent rounded-full w-[calc(100%+12rem)]" />
         </div>
       </div>
 
-      {filteredVideos.length > 0 ? (
+      {completedVideos.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredVideos.map((video, index) => {
-            const matched = getMatchedSegment(video);
+          {completedVideos.map((video, index) => {
+            const matchedSegments = video.search?.matchedSegments ?? [];
+            const matchedKeywords = video.search?.matchedKeywords ?? [];
+            const matchTypes = video.search?.matchTypes ?? [];
             const hasSummary = !!video.result?.summary;
             const mvk = video.result?.mvk ?? [];
             const isPopoverOpen = summaryPopoverId === video.id;
@@ -107,8 +104,19 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                     </div>
                   )}
                   <div className="absolute inset-0 bg-gradient-to-t from-black/40 to-transparent opacity-100 transition-opacity" />
-                  <div className="absolute bottom-2 right-2 bg-black/60 backdrop-blur-sm text-white text-xs px-2 py-1 rounded">
-                    {formatFileSize(video.fileSize)}
+                  <div className="absolute bottom-2 right-2 flex items-center gap-1">
+                    {video.result?.metadata?.source_cloud === 'dropbox' ? (
+                      <div className="bg-black/60 backdrop-blur-sm text-white px-1.5 py-1 rounded" title="Dropbox">
+                        <DropboxIcon className="w-3 h-3" />
+                      </div>
+                    ) : (
+                      <div className="bg-black/60 backdrop-blur-sm text-white text-xs px-2 py-1 rounded opacity-70">
+                        local
+                      </div>
+                    )}
+                    <div className="bg-black/60 backdrop-blur-sm text-white text-xs px-2 py-1 rounded">
+                      {formatFileSize(video.fileSize)}
+                    </div>
                   </div>
                   {video.result?.metadata?.duration !== undefined && (
                     <div className="absolute bottom-2 left-2 bg-black/60 backdrop-blur-sm text-white text-xs px-2 py-1 rounded">
@@ -118,6 +126,16 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                 </div>
 
                 <div className="p-4">
+                  {isSearchMode && matchTypes.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {matchTypes.map((type) => (
+                        <span key={type} className="text-[11px] uppercase tracking-wide bg-secondary text-secondary-foreground rounded-full px-2 py-0.5">
+                          {type}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                   {/* 파일명 + 우측 아이콘 컬럼 */}
                   <div className="flex items-start gap-1.5 mb-2">
                     <h3 className="truncate group-hover:text-primary transition-colors flex-1 text-lg font-medium">
@@ -170,15 +188,28 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                     </div>
                   </div>
 
-                  {/* 검색 매칭 세그먼트 or MVK 키워드 */}
-                  {matched ? (
-                    <div className="bg-primary/10 border border-primary/20 rounded px-3 py-2">
-                      <p className="text-xs text-primary mb-1">{formatTime(matched.start)}</p>
-                      <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
-                        {matched.text.trim()}
-                      </p>
+                  {isSearchMode && matchedKeywords.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {matchedKeywords.map((kw, i) => (
+                        <span key={i} className="text-xs bg-primary/10 text-primary rounded-full px-2 py-0.5">
+                          {kw}
+                        </span>
+                      ))}
                     </div>
-                  ) : mvk.length > 0 ? (
+                  )}
+
+                  {isSearchMode && matchedSegments.length > 0 ? (
+                    <div className="mt-3 space-y-2">
+                      {matchedSegments.map((segment) => (
+                        <div key={`${video.id}-${segment.id}-${segment.start}`} className="bg-primary/10 border border-primary/20 rounded px-3 py-2">
+                          <p className="text-xs text-primary mb-1">{formatTime(segment.start)}</p>
+                          <p className="text-xs text-muted-foreground line-clamp-3 leading-relaxed">
+                            {segment.text.trim()}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : !isSearchMode && mvk.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
                       {mvk.map((kw, i) => (
                         <span key={i} className="text-xs bg-primary/10 text-primary rounded-full px-2 py-0.5">
@@ -192,11 +223,11 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
             );
           })}
         </div>
-      ) : completedVideos.length > 0 ? (
+      ) : videos.length > 0 || isSearchMode ? (
         <div className="text-center py-16 text-muted-foreground">
           <Search className="w-16 h-16 mx-auto mb-4 opacity-20" />
-          <p>검색 결과가 없습니다</p>
-          <p className="text-sm mt-1">다른 키워드로 검색해보세요</p>
+          <p>{isSearchMode ? "검색 결과가 없습니다" : "표시할 영상이 없습니다"}</p>
+          <p className="text-sm mt-1">{isSearchMode ? "다른 키워드로 검색해보세요" : "영상을 업로드하면 자동으로 분석이 시작됩니다"}</p>
         </div>
       ) : (
         <div className="flex flex-col items-center justify-center min-h-[50vh] text-muted-foreground">
