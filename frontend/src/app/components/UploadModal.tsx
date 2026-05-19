@@ -31,11 +31,12 @@ export interface UploadOptions {
 
 interface UploadModalProps {
   file: File | null;
+  dropboxPath?: string | null;
   onConfirm: (options: UploadOptions) => void;
   onCancel: () => void;
 }
 
-export function UploadModal({ file, onConfirm, onCancel }: UploadModalProps) {
+export function UploadModal({ file, dropboxPath, onConfirm, onCancel }: UploadModalProps) {
   const [transcribe, setTranscribe] = useState(true);
   const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav'>('mp3');
   const [language, setLanguage] = useState("en");
@@ -53,13 +54,17 @@ export function UploadModal({ file, onConfirm, onCancel }: UploadModalProps) {
     setNote("");
   };
 
+  const isOpen = !!file || !!dropboxPath;
+  const displayName = file?.name ?? (dropboxPath ? dropboxPath.split("/").pop() : null);
+  const title = dropboxPath ? "Dropbox 분석" : "영상 업로드";
+
   return (
-    <Dialog open={!!file} onOpenChange={(open) => { if (!open) onCancel(); }}>
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onCancel(); }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">영상 업로드</DialogTitle>
-          {file && (
-            <p className="text-sm text-muted-foreground truncate">{file.name}</p>
+          <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
+          {displayName && (
+            <p className="text-sm text-muted-foreground truncate">{displayName}</p>
           )}
         </DialogHeader>
 
@@ -164,7 +169,7 @@ export function UploadModal({ file, onConfirm, onCancel }: UploadModalProps) {
             onClick={handleConfirm}
             className="px-4 py-2 text-sm rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
           >
-            업로드 시작
+            {dropboxPath ? "분석 시작" : "업로드 시작"}
           </button>
         </div>
       </DialogContent>

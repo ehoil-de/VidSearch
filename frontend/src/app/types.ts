@@ -13,6 +13,12 @@ export interface Segment {
   text: string;
 }
 
+export interface SearchMatch {
+  matchTypes?: string[];
+  matchedKeywords?: string[];
+  matchedSegments?: Segment[];
+}
+
 export interface VideoMetadata {
   duration?: number;
   codec?: string;
@@ -20,6 +26,7 @@ export interface VideoMetadata {
   height?: number;
   has_audio?: boolean;
   source_path?: string;
+  source_cloud?: string;
 }
 
 export interface VideoResult {
@@ -40,4 +47,5 @@ export interface Video {
   progress: number;
   error?: string;
   result?: VideoResult;
+  search?: SearchMatch;
 }

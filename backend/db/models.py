@@ -6,11 +6,13 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.db.database import Base
 
 
+# created_at / updated_at 기본값에 사용할 UTC 시간 함수다.
 def utcnow():
     return datetime.utcnow()
 
 
 class Video(Base):
+    # 업로드/분석 단위의 최상위 엔터티다.
     __tablename__ = "videos"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -39,6 +41,7 @@ class Video(Base):
 
 
 class Segment(Base):
+    # 전사 결과를 시간 구간 단위로 저장한다.
     __tablename__ = "segments"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -53,6 +56,7 @@ class Segment(Base):
 
 
 class Summary(Base):
+    # LLM이 생성한 요약, 키워드, MVK를 저장한다.
     __tablename__ = "summaries"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -66,6 +70,7 @@ class Summary(Base):
 
 
 class Clip(Base):
+    # 추후 사용자가 저장할 타임스탬프 구간 참조용 모델이다.
     __tablename__ = "clips"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -75,3 +80,18 @@ class Clip(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
 
     video: Mapped["Video"] = relationship("Video", back_populates="clips")
+
+
+class CloudToken(Base):
+    # 현재는 Dropbox OAuth 토큰을 저장하는 MVP용 테이블이다.
+    __tablename__ = "cloud_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    access_token: Mapped[str] = mapped_column(Text, nullable=False)
+    refresh_token: Mapped[str | None] = mapped_column(Text)
+    account_id: Mapped[str | None] = mapped_column(Text)
+    account_name: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow, server_default=func.now())

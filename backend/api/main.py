@@ -11,6 +11,7 @@ from sqlalchemy import select
 from backend.worker.worker import analyze_video
 from backend.db.database import get_db, AsyncSessionLocal
 from backend.db.models import Video, Segment, Summary
+from backend.api.dropbox import router as dropbox_router
 
 app = FastAPI()
 
@@ -20,6 +21,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(dropbox_router)
 
 IMAGES_DIR = Path(__file__).parent.parent / "uploads" / "images"
 IMAGES_DIR.mkdir(parents=True, exist_ok=True)
