@@ -19,6 +19,7 @@
 
 영상 파일을 업로드하고 분석 작업을 시작한다.  
 서버는 파일을 받아 썸네일 추출, 오디오 추출, Whisper 전사를 백그라운드로 실행하고, 즉시 `video_id`를 반환한다.  
+로컬 업로드 파일은 `/tmp/vidsearch`에 1MB 청크 단위로 스트리밍 저장된다.  
 분석이 완료되면 영상 파일은 삭제되고 전사 결과와 메타데이터만 보관된다.
 
 **요청**
@@ -99,7 +100,7 @@ uploading → extracting → transcribing → completed
       "width": 1920,
       "height": 1080,
       "has_audio": true,
-      "source_path": "/tmp/vidsearch/abc123.mp4",
+      "source_path": "/absolute/path/to/original/or/temp/file.mp4",
       "source_cloud": null
     }
   }
@@ -128,6 +129,14 @@ uploading → extracting → transcribing → completed
 #### `DELETE /videos/{video_id}`
 
 저장된 영상 정보(전사 결과, 썸네일, 메타데이터)를 삭제한다.
+현재 구현은 DB 레코드뿐 아니라 아래 산출물도 함께 정리한다.
+
+- `backend/uploads/images/<id>.jpg`
+- `backend/uploads/metadata/<id>.json`
+- `backend/uploads/audio/<id>.mp3` 또는 `.wav`
+- `backend/uploads/audio/<id>/` 청크 디렉터리
+- `backend/uploads/transcripts/txt/<id>/`
+- `backend/uploads/transcripts/segments/<id>/`
 
 **응답** `200 OK`
 
@@ -180,7 +189,7 @@ uploading → extracting → transcribing → completed
         "width": 1920,
         "height": 1080,
         "has_audio": true,
-        "source_path": "/tmp/vidsearch/abc123.mp4",
+        "source_path": "/absolute/path/to/original/or/temp/file.mp4",
         "source_cloud": null
       }
     }
@@ -275,6 +284,7 @@ Content-Type: multipart/form-data
 #### `GET /search`
 
 DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 PostgreSQL `ILIKE` 기반 문자열 검색이며 다음 필드를 대상으로 한다.
+성능 보강을 위해 `pg_trgm` 확장과 조회/검색 인덱스를 함께 사용한다.
 
 - `videos.filename`
 - `segments.text`

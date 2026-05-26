@@ -11,145 +11,125 @@ VidSearch addresses this by converting speech in video files into timestamped te
 This project is a media data pipeline built around local video processing and speech transcription.
 It focuses on how a raw video file can be inspected, have its audio extracted and transcribed with Whisper, and be shaped into structured results for search-oriented processing.
 
-The current version of the project emphasizes:
+The current version emphasizes:
 
 - local video processing with Python
+- Dropbox OAuth integration for cloud source connection and file browsing
 - metadata extraction with `ffprobe`
-- audio extraction with `ffmpeg`
-- speech transcription with the OpenAI Whisper API, including per-segment timestamps
-- a small worker CLI that runs the current pipeline slice
-- a minimal FastAPI app as the starting API layer
-- a minimal `React + Vite` frontend scaffold for the future UI layer
-- documentation of the current pipeline and target architecture
+- audio extraction with `ffmpeg` with selectable MP3/WAV output
+- thumbnail extraction with `ffmpeg`
+- long-video chunking with 30-second overlap and parallel Whisper transcription
+- OpenAI Whisper API transcription with per-segment timestamps
+- GPT-4.1-mini analysis for summary, keywords, and MVK
+- async worker pipeline plus CLI entry point
+- FastAPI upload, polling, listing, search, and delete APIs
+- PostgreSQL-backed search over filenames, segments, keywords, and MVK
+- React + Vite frontend with upload, progress, library, search, Dropbox browser, and detail modal
 
 **This project is currently in progress.**
-**The current implementation includes a runnable worker pipeline for metadata extraction, audio extraction, and Whisper transcription, plus supporting documentation.**
-
----
-
-## Technology Stack Decisions
-
-The initial proposal planned a Node.js + TypeScript backend, but the backend was switched to Python + FastAPI during development.
-Python provides a better ecosystem for AI-oriented pipelines — including the OpenAI SDK, Whisper, and ffmpeg integrations — and FastAPI covers the async API server needs.
-The frontend remains React + Vite + TypeScript, kept intentionally minimal while the backend pipeline is the primary focus.
 
 ---
 
 ## What Is Built
 
-- Worker-side pipeline that reads a local video file
+- Worker-side pipeline for local video and Dropbox-backed video analysis
 - Structured video metadata extraction with `ffprobe`
-- Mono `wav` audio extraction at `16 kHz` with `ffmpeg`
-- Speech transcription with OpenAI Whisper API, saving `.txt` and `.segments.json` output
-- CLI entry point to run the current pipeline and print JSON output
-- Minimal FastAPI app as the initial API starting point
-- Documentation of the current pipeline and the target architecture
-- English documentation versions under `docs/en`
+- Mono `16 kHz` audio extraction with `ffmpeg` (`mp3` or `wav`)
+- Thumbnail extraction at the 5-second mark
+- Long-video chunk splitting with overlap-aware merge logic
+- OpenAI Whisper transcription with `.txt` and `.segments.json` output
+- GPT-4.1-mini summary, keywords, and MVK generation
+- FastAPI endpoints for upload, Dropbox analysis, polling, listing, search, delete, and image serving
+- Local upload streaming to `/tmp/vidsearch` in 1MB chunks
+- Cleanup of DB rows plus generated thumbnail / metadata / audio / transcript artifacts on delete
+- `pg_trgm` plus search/listing indexes for the current keyword search flow
+- Backend `unittest` coverage for core helper logic
+- `make dev`, `make install`, and `make test` workflow
 
 ---
 
 ## Pipeline Flow
 
-> local video file
-> -> probe metadata with `ffprobe`
-> -> extract audio with `ffmpeg`
-> -> (optional) Whisper transcription → `.txt` + `.segments.json`
-> -> JSON output
-> -> planned summarization / search stages
-
-Current refresh strategy:
-
-- the current worker processes one local video file per run
-- metadata is extracted directly from the source file on each run
-- audio output is regenerated on each run
-- transcription runs on demand via `--transcribe` and writes output files
-- later stages such as summarization and persistence are planned but not implemented
+> local upload or Dropbox path selection
+> -> `ffprobe` metadata extraction
+> -> `ffmpeg` thumbnail extraction
+> -> `ffmpeg` audio extraction (`mp3` or `wav`)
+> -> long-video chunk split with 30-second overlap
+> -> parallel Whisper transcription
+> -> GPT-4.1-mini summary / keyword / MVK analysis
+> -> PostgreSQL persistence
+> -> search API responses
 
 ---
 
 ## Current System Design
 
-The project is designed around a small worker-first pipeline before adding full ingestion and retrieval layers.
+**Worker pipeline**
 
-Current design decisions:
+- `analyze_video()` runs metadata extraction -> thumbnail extraction -> audio extraction -> chunk split -> transcription -> LLM analysis in sequence
+- blocking media / API work is wrapped with `run_in_executor`
+- up to 4 audio chunks are transcribed concurrently
+- overlap segments are merged by finding the last complete sentence boundary
 
-**Worker-first implementation**
+**API server**
 
-- The current executable slice is focused on media processing before database or job orchestration is added
+- `POST /videos/analyze` stores the upload temporarily and returns `video_id` immediately
+- local uploads are streamed to `/tmp/vidsearch` in 1MB chunks instead of being read fully into memory
+- `POST /dropbox/analyze` downloads a temporary Dropbox link and runs the same worker pipeline
+- `DELETE /videos/{video_id}` removes both DB records and generated artifact files
+- thumbnails are served from `/images/{filename}`
 
-**Local-file input**
+**Frontend**
 
-- The current pipeline starts from a local file under `backend/uploads`
-
-**Structured metadata extraction**
-
-- Video metadata is collected in a normalized JSON shape for later persistence
-
-**Transcription-friendly audio output**
-
-- Audio is extracted as mono `wav` at `16 kHz` so it can be reused in later speech-to-text stages
-
-**Documented current state vs. target state**
-
-- The docs separate what is already implemented from what is planned next
+- polls `/videos/{video_id}/status` every 2 seconds
+- shows upload progress and recent completion state
+- uses `/videos` when the search box is empty and `/search` when a query is present
+- groups search results by video and shows matched segments plus keywords
 
 ---
 
 ## Project Structure
 
-- `backend/worker/worker.py`: CLI entry point for the current media pipeline
-- `backend/worker/services/media.py`: media probing and audio extraction logic
-- `backend/worker/services/transcription.py`: OpenAI Whisper transcription logic
-- `backend/api/main.py`: minimal FastAPI app
-- `backend/uploads/videos/`: input video files
-- `backend/uploads/audio/`: extracted audio output
-- `backend/uploads/metadata/`: extracted metadata JSON output
-- `backend/uploads/transcripts/`: transcription output
-- `backend/requirements.txt`: backend Python dependencies
-- `frontend/`: minimal `React + Vite` frontend scaffold
-- `docs/pipeline.md`: current pipeline overview (Korean)
-- `docs/architecture.md`: current and target architecture overview (Korean)
-- `docs/en/pipeline_en.md`: pipeline overview (English)
-- `docs/en/architecture_en.md`: architecture overview (English)
-
----
-
-## Key Learnings
-
-- Why media-processing work should be separated from the API request path
-- Why current implementation status and target architecture should be documented separately
-- Why transcription-ready audio formatting matters early in a media pipeline
+- `backend/worker/worker.py`: async pipeline and CLI entry point
+- `backend/worker/services/media.py`: metadata, audio, chunking, thumbnail logic
+- `backend/worker/services/transcription.py`: Whisper transcription logic
+- `backend/worker/services/analysis.py`: GPT-4.1-mini summary / keyword / MVK logic
+- `backend/api/main.py`: FastAPI app for upload, polling, listing, search, delete, and image serving
+- `backend/api/dropbox.py`: Dropbox OAuth, browser, and Dropbox analysis API
+- `backend/db/models.py`: SQLAlchemy ORM models
+- `backend/db/database.py`: async database engine and session setup
+- `backend/alembic/`: Alembic migrations
+- `backend/tests/`: backend `unittest` tests
+- `frontend/`: React + Vite frontend
+- `docs/en/`: English documentation
 
 ---
 
 ## Limitations
 
-- The current pipeline only supports local file input
-- There is no database persistence yet
-- There is no job queue or asynchronous orchestration yet
-- LLM summarization and keyword generation are not implemented yet
-- The FastAPI app is currently only a minimal starting point
-- The frontend is intentionally minimal, built with `React + Vite`, and is not part of the current core workflow
+- only Dropbox is implemented for cloud integration right now
+- search is still PostgreSQL `ILIKE` keyword matching, not semantic search
+- clip save/share is still only represented at the DB model layer
+- token storage is still MVP-style single-user storage
 
 ---
 
 ## Future Improvements
 
-- Add persistent storage for structured outputs
-- Add job-state tracking and asynchronous execution
-- Add LLM summary and keyword generation
-- Support cloud-backed media sources instead of local-only input
-- Expand the `React + Vite` frontend after the backend pipeline is more complete
-- Keep the frontend minimal until the backend pipeline is more complete
+- semantic search with pgvector
+- improved keyword ranking and highlighting
+- more cloud providers such as Vimeo and Google Drive
+- clip save/share APIs and UI
+- broader API-level automated tests
 
 ---
 
 ## How To Run
 
-### 1. Install backend dependencies
+### 1. Install dependencies
 
 ```bash
-pip install -r backend/requirements.txt
+make install
 ```
 
 ### 2. Make sure system tools are installed
@@ -161,31 +141,44 @@ The worker depends on:
 
 Both binaries must be available in `PATH`.
 
-### 3. Run the worker pipeline
+### 3. Configure environment variables
+
+Create `.env` based on `.env.example`.
+
+### 4. Run database migrations
 
 ```bash
-python -m backend.worker.worker
+backend/.venv/bin/alembic upgrade head
 ```
 
-This will:
-
-- read `backend/uploads/videos/sample_vid.mp4` by default
-- extract video metadata and save it to `backend/uploads/metadata/sample_vid.json`
-- generate `backend/uploads/audio/sample_vid.wav`
-- print the current result as JSON
-
-### Using Makefile (recommended)
+### 5. Run development servers
 
 ```bash
-make run-sample_vid.mp4                    # metadata + audio extraction
-make transcribe-sample_vid.mp4             # + transcription (English)
-make transcribe-sample_vid.mp4 LANG=ko     # + transcription (Korean)
-make api                                   # run API server
+make dev
 ```
 
-Place video files under `backend/uploads/videos/` and pass the filename after `run-` or `transcribe-`.
+### 6. Run tests and checks
 
-### Running directly
+```bash
+make test
+```
+
+Detailed targets:
+
+```bash
+make test-backend
+make test-frontend
+```
+
+### 7. Run the worker directly
+
+```bash
+make run-sample_vid.mp4
+make transcribe-sample_vid.mp4
+make transcribe-sample_vid.mp4 LANGUAGE=ko
+```
+
+Direct CLI:
 
 ```bash
 python -m backend.worker.worker backend/uploads/videos/video.mp4
@@ -193,25 +186,7 @@ python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe
 python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --language ko
 ```
 
-The default transcription model is `whisper-1` because the current pipeline saves segment timestamps.
+Transcript output is written to:
 
-Transcription output is written to:
-
-- transcript text: `backend/uploads/transcripts/txt/<video_name>.txt`
-- segment timestamps: `backend/uploads/transcripts/segments/<video_name>.segments.json`
-
-### 4. Run the API server
-
-```bash
-make api
-```
-
-Current note:
-
-- the API currently exposes only a minimal root endpoint
-
-- Optional: the repository also includes a minimal `React + Vite` frontend scaffold under `frontend/`, but it is not part of the current core pipeline flow
-
----
-
----
+- `backend/uploads/transcripts/txt/<video_id>/merged.txt`
+- `backend/uploads/transcripts/segments/<video_id>/merged.segments.json`

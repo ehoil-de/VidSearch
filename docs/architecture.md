@@ -65,7 +65,7 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 |------|------|------|
 | id | UUID PK | 고유 식별자 |
 | filename | TEXT | 원본 파일명 |
-| file_size | BIGINT | 파일 크기 (bytes) |
+| filesize | BIGINT | 파일 크기 (bytes) |
 | status | TEXT | uploading / extracting / transcribing / completed / error |
 | error | TEXT | 에러 메시지 |
 | language | TEXT | 전사 언어 (업로드 시 입력) |
@@ -92,9 +92,10 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 | id | UUID PK | 고유 식별자 |
 | video_id | UUID FK | videos.id 참조 |
 | index | INT | 구간 순서 |
-| start | FLOAT | 시작 시각 (초) |
-| end | FLOAT | 종료 시각 (초) |
+| start_time | FLOAT | 시작 시각 (초) |
+| end_time | FLOAT | 종료 시각 (초) |
 | text | TEXT | 구간 전사 텍스트 |
+| keyword | TEXT[] nullable | 세그먼트 단위 키워드 확장용 컬럼, 현재는 미사용 |
 
 - 백엔드 검색 API의 핵심 기반
 - 추후 pgvector 도입 시 `embedding vector(1536)` 컬럼 추가 예정
@@ -116,8 +117,8 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 |------|------|------|
 | id | UUID PK | 고유 식별자 |
 | video_id | UUID FK | videos.id 참조 |
-| start | FLOAT | 클립 시작 시각 (초) |
-| end | FLOAT | 클립 종료 시각 (초) |
+| start_time | FLOAT | 클립 시작 시각 (초) |
+| end_time | FLOAT | 클립 종료 시각 (초) |
 | created_at | TIMESTAMP | 생성 시각 |
 
 - 실제 파일을 저장하지 않고 원본 영상의 타임스탬프 구간만 참조
@@ -144,6 +145,7 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 ## 검색 및 클립 설계 방향
 
 현재 검색은 `videos.filename`, `segments.text`, `summaries.keywords`, `summaries.mvk`를 대상으로 PostgreSQL `ILIKE` 매칭으로 동작한다.
+추가로 `pg_trgm` 확장과 조회/검색 인덱스를 적용해 기본 문자열 검색의 성능을 보완한다.
 검색 결과는 세그먼트 raw list가 아니라 영상별로 그룹핑되며, 각 영상 아래에 매칭된 모든 세그먼트와 키워드를 함께 표시한다.
 검색 결과는 해당 구간의 타임스탬프와 연결되며, 사용자는 원하는 구간을 클립으로 저장할 수 있다.
 클립은 실제 파일을 저장하지 않고 원본 영상의 위치 정보와 시작/종료 타임스탬프만 참조한다.
@@ -157,6 +159,7 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 
 - pgvector 의미 검색 (`segments`에 `embedding vector(1536)` 컬럼 추가)
 - 클립 저장 및 공유 기능
+- API 레벨 테스트 확장
 - 클라우드 저장소 연동 확장 — Vimeo (2차), Google Drive (3차)
   - 현재 Dropbox는 OAuth + 파일 선택 + 분석 시작까지 구현
   - 분석 시에는 임시 다운로드 후 worker에 전달

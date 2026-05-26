@@ -2,102 +2,137 @@
 
 ## TL;DR
 
-- Current working flow: local video -> `ffprobe` metadata -> `ffmpeg` audio extraction -> (optional) Whisper transcription -> JSON output
-- Implemented code lives in `backend/worker/services/media.py`, `backend/worker/services/transcription.py`, and `backend/worker/worker.py`
-- Summarization, database persistence, and job orchestration are planned, not implemented
+- Current flow: local upload or Dropbox path -> `ffprobe` metadata -> `ffmpeg` thumbnail/audio -> chunk split -> parallel Whisper transcription -> GPT-4.1-mini analysis -> PostgreSQL persistence.
+- Main implementation lives in `backend/worker/services/media.py`, `backend/worker/services/transcription.py`, `backend/worker/services/analysis.py`, and `backend/worker/worker.py`.
 
 ## Current Flow
 
-The current pipeline is a small worker-side slice that processes a local video file.
+### 1. Metadata Extraction
 
-1. Read a local video from `backend/uploads/videos/sample_vid.mp4`
-2. Extract metadata with `ffprobe`
-3. Extract mono `wav` audio at `16 kHz`
-4. If `--transcribe` is set, call the OpenAI Whisper API and save `.txt` and `.segments.json` output
-5. Print the result as JSON to stdout
+`ffprobe` reads structured video format/stream information.
+Normalized metadata includes duration, codec, dimensions, frame rate, and audio presence.
+The result is written to `backend/uploads/metadata/<id>.json`.
 
-Current implementation:
+### 2. Thumbnail Extraction
 
-- `backend/worker/services/media.py`
-- `backend/worker/services/transcription.py`
-- `backend/worker/worker.py`
+`ffmpeg` extracts a single JPG frame at the 5-second mark.
+If the video is shorter than 5 seconds, the offset falls back near the start.
+The result is written to `backend/uploads/images/<id>.jpg` and served from `/images/<id>.jpg`.
+
+### 3. Audio Extraction
+
+`ffmpeg` produces transcription-ready audio with selectable format.
+
+| Format | Settings | Notes |
+|--------|----------|-------|
+| MP3 | 32kbps mono 16kHz | default, compact, suitable for longer files |
+| WAV | PCM s16le mono 16kHz | lossless, larger files |
+
+### 4. Chunk Splitting
+
+Long audio is split before transcription.
+
+- MP3 uses an 80-minute chunk target
+- WAV uses a 9-minute chunk target
+- 30 seconds of overlap are added between chunks
+- if only one chunk is needed, the original extracted audio is reused
+
+Chunk files are written under `backend/uploads/audio/<id>/`.
+
+### 5. Parallel Whisper Transcription
+
+Each chunk is sent to OpenAI Whisper (`whisper-1`).
+Up to 4 chunks are processed concurrently.
+
+Overlap merge strategy:
+
+1. look back 30 seconds from the previous chunk end
+2. find the last segment that ends with sentence punctuation
+3. cut the previous chunk at that boundary
+4. keep current chunk segments only after the cutoff
+
+Merged outputs are written to:
+
+- `backend/uploads/transcripts/txt/<id>/merged.txt`
+- `backend/uploads/transcripts/segments/<id>/merged.segments.json`
+
+If there are multiple chunks, per-chunk transcript files are also written.
+
+### 6. LLM Analysis
+
+After transcription, GPT-4.1-mini generates:
+
+- `summary`
+- `keywords`
+- `mvk`
+
+The output language can differ from the transcription language via `analysis_language`.
+
+### 7. Persistence
+
+The system stores structured results in:
+
+- `videos`
+- `segments`
+- `summaries`
+- `cloud_tokens`
+
+### 8. Search
+
+The frontend calls `/search?q=...` after analysis is complete.
+
+Current search targets:
+
+- `videos.filename`
+- `segments.text`
+- `summaries.keywords`
+- `summaries.mvk`
+
+Current search behavior:
+
+- PostgreSQL `ILIKE` keyword matching
+- limited to `completed` videos
+- grouped by video
+- returns `matched_segments`, `matched_keywords`, and `match_types`
+- uses `pg_trgm` plus helper indexes to improve current query performance
 
 ## Inputs and Outputs
 
-Current input:
+Inputs:
 
-- A local video file path
+- local video file upload
+- Dropbox file path via `/dropbox/analyze`
 
-Current outputs:
+File outputs:
 
-- `backend/uploads/metadata/<video_name>.json`: video metadata including duration, codecs, dimensions, and audio presence
-- `backend/uploads/audio/<video_name>.wav`: extracted audio file
-- `backend/uploads/transcripts/txt/<video_name>.txt`: transcript text (when `--transcribe` is set)
-- `backend/uploads/transcripts/segments/<video_name>.segments.json`: per-segment timestamps (when `--transcribe` is set)
-- JSON result printed by the worker CLI (includes all paths and content above)
+- `backend/uploads/metadata/<id>.json`
+- `backend/uploads/audio/<id>.mp3` or `.wav`
+- `backend/uploads/audio/<id>/`
+- `backend/uploads/images/<id>.jpg`
+- `backend/uploads/transcripts/txt/<id>/merged.txt`
+- `backend/uploads/transcripts/segments/<id>/merged.segments.json`
 
-## Current Stages
+Database outputs:
 
-### Metadata Extraction
-
-The worker uses `ffprobe` to collect structured metadata from the source video.
-
-### Audio Extraction
-
-The worker uses `ffmpeg` to extract transcription-friendly audio as mono `wav` at `16 kHz`.
-
-### Whisper Transcription
-
-When `--transcribe` is set, the worker calls the OpenAI Whisper API (`whisper-1`) and saves the result under `backend/uploads/transcripts/` in two files:
-
-- `txt/<video_name>.txt`: human-readable transcript text
-- `segments/<video_name>.segments.json`: per-segment start/end timestamps with text
-
-## Audio Extraction — Future Considerations
-
-### Format Change (WAV → MP3)
-
-Audio is currently extracted as uncompressed WAV (PCM).
-WAV is lossless but produces large files, which can hit the OpenAI API 25MB file size limit for longer videos.
-
-Switching to MP3 would reduce file size to roughly 1/10 at the same 16kHz mono settings.
-Since Whisper is used for speech recognition, the lossy compression of MP3 has no meaningful impact on transcription accuracy.
-The current sample video does not trigger this limit, so the change is deferred until long-video support becomes a priority.
-
-### Long Video Splitting
-
-Videos that produce audio files exceeding 25MB will need to be split into chunks, transcribed separately, and merged.
-Splitting at arbitrary byte boundaries risks cutting mid-sentence, degrading transcription quality at the boundaries.
-The planned approach is to use ffmpeg's `silencedetect` filter to identify natural pause points and split there.
-
----
-
-## Planned Stages
-
-These stages are part of the intended pipeline but are not implemented yet.
-
-- **Cloud integration and asset registration**: Users register videos from existing cloud storage providers (Google Drive, Dropbox, etc.) without duplicating the files. The system stores a reference to the source location.
-- **Analysis job creation**: A work item is queued asynchronously for each registered asset.
-- **LLM summary and keyword generation**: OpenAI API summarizes the full video content and generates keywords for search use.
-- **Database persistence**: Metadata, subtitles, summaries, and keywords are stored in PostgreSQL.
-- **Search**: Users search stored subtitles, summaries, and keywords by keyword or phrase to find relevant segments.
-- **Clip saving and sharing**: Users save a selected timestamp range as a clip and share it via link.
-
-## Failure Points
-
-Likely failures in the current slice:
-
-- Missing or invalid video file
-- Unsupported or corrupted media
-- `ffprobe` execution failure
-- `ffmpeg` execution failure
-- Video with no usable audio
+- `videos`, `segments`, `summaries`, `cloud_tokens`
 
 ## Requirements
 
-The current worker depends on system-installed tools:
-
 - `ffprobe`
 - `ffmpeg`
+- `OPENAI_API_KEY`
 
-If either binary is missing from `PATH`, the worker will fail at runtime.
+## Failure Points
+
+- missing or invalid video input
+- video with no audio track
+- `ffprobe` / `ffmpeg` failure
+- missing `OPENAI_API_KEY`
+- empty transcription result
+
+## Planned Next Steps
+
+- semantic search with pgvector
+- better ranking and highlighting
+- more cloud providers
+- clip save/share workflows

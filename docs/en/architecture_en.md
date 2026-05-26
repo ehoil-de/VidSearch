@@ -2,34 +2,31 @@
 
 ## TL;DR
 
-- Current system is mostly a local worker pipeline, not a full end-to-end product yet
-- The implemented backend flow covers local video processing with `ffprobe`, `ffmpeg`, and Whisper transcription
-- API ingestion, database storage, async jobs, and search are target architecture
+- The current system is a working end-to-end MVP, not just a local worker prototype.
+- Local upload and Dropbox analysis both feed the same async media pipeline.
+- The flow is: upload/select -> metadata/thumbnail/audio extraction -> chunked Whisper transcription -> GPT analysis -> PostgreSQL persistence -> frontend search and browsing.
+- Clip save/share and additional cloud providers are the next major steps.
 
 ## Current State
 
-VidSearch currently has two concrete backend pieces:
+Implemented components:
 
-- A minimal FastAPI app in `backend/api/main.py`
-- A worker CLI that reads a local video, extracts metadata and audio, and prints JSON
+- `backend/api/main.py` — upload, status polling, listing, search, delete, image serving
+- `backend/api/dropbox.py` — Dropbox OAuth, file listing, Dropbox analysis start
+- `backend/worker/worker.py` — async pipeline and CLI entry point
+- `backend/worker/services/media.py` — metadata extraction, audio extraction/chunking, thumbnail extraction
+- `backend/worker/services/transcription.py` — Whisper transcription
+- `backend/worker/services/analysis.py` — GPT-4.1-mini summary / keyword / MVK generation
+- `frontend/` — upload, Dropbox browser, progress, library, search, detail modal
 
-Implemented worker code:
+Not implemented yet:
 
-- `backend/worker/services/media.py`
-- `backend/worker/services/transcription.py`
-- `backend/worker/worker.py`
-
-The current system does not yet have:
-
-- Persistent database storage
-- Asset records
-- Analysis job orchestration
-- LLM summarization
-- Search features
+- clip save/share workflows
+- Vimeo / Google Drive integration
 
 ## Target Architecture
 
-The intended system has five parts:
+The system has five parts:
 
 1. API
 2. Storage
@@ -37,60 +34,120 @@ The intended system has five parts:
 4. Database
 5. Frontend
 
-Their roles are:
+Roles:
 
-- API accepts uploads or source references and returns quickly
-- Storage keeps the original media asset. Rather than duplicating video files, the system stores a reference to the file's location in an existing cloud storage provider (Google Drive, Dropbox, etc.)
-- Worker runs slow media analysis tasks
+- API accepts uploads or source references and responds quickly
+- Storage keeps original media references; current Dropbox flow downloads temporarily only for analysis
+- Worker runs slow media-analysis tasks
 - Database stores structured outputs and processing state
-- Frontend exposes search, timestamp navigation, and clip management features
+- Frontend exposes search, timestamp navigation, and later clip workflows
 
-## Intended Processing Flow
+## Processing Flow
 
-The target end-to-end flow is:
+1. A user uploads a video or selects a Dropbox file.
+2. The API creates a `videos` row and starts background analysis.
+3. The worker extracts metadata, thumbnail, and audio.
+4. The worker transcribes audio and generates summary/keywords/MVK.
+5. The system stores structured outputs in PostgreSQL.
+6. The frontend uses them for search, browsing, and detail views.
 
-1. A user uploads a video or registers a cloud storage reference
-2. The API registers the source location and creates a work item
-3. The worker extracts metadata and audio
-4. The worker generates transcript, summary, and keywords
-5. The system stores structured outputs in the database
-6. The frontend uses them for search, timestamp navigation, clip saving, and sharing
+## Database Design
 
-## Database Design Direction
+PostgreSQL + SQLAlchemy async + Alembic are used.
 
-PostgreSQL will be used. The main tables are:
+### Main tables
 
-- **users**: user accounts
-- **videos**: video metadata and cloud storage location reference
-- **subtitles**: subtitle segments with start time, end time, and text
-- **clips**: timestamp-based references into source videos (no duplicate file storage)
-- **summaries**: LLM-generated summaries and keywords
+**videos**
 
-One video can have many subtitle segments and clips. Subtitle data is the core foundation for search and clip creation.
+| Column | Type | Description |
+|--------|------|-------------|
+| id | UUID PK | Unique identifier |
+| filename | TEXT | Original filename |
+| filesize | BIGINT | File size in bytes |
+| status | TEXT | uploading / extracting / transcribing / completed / error |
+| error | TEXT | Error message |
+| language | TEXT | Transcription language |
+| prompt | TEXT | Transcription hint |
+| full_text | TEXT | Full transcript |
+| thumbnail_url | TEXT | Thumbnail path |
+| source_path | TEXT | Local or temp source path reference |
+| source_url | TEXT | Cloud source path / URL |
+| source_cloud | TEXT | Cloud provider such as `dropbox` |
+| duration | FLOAT | Duration in seconds |
+| codec | TEXT | Video codec |
+| width | INT | Width |
+| height | INT | Height |
+| has_audio | BOOL | Whether an audio track exists |
+| created_at | TIMESTAMP | Created time |
+| updated_at | TIMESTAMP | Updated time |
 
-## Search and Clip Design Direction
+**segments**
 
-Search works by matching user-supplied keywords or short phrases against stored subtitles, summaries, and keywords.
-Results are linked to the timestamp of the matching subtitle segment, letting users jump directly to the relevant moment.
-Users can save a selected time range as a clip. Clips store only the source video reference and start/end timestamps — no extra file is written.
+| Column | Type | Description |
+|--------|------|-------------|
+| id | UUID PK | Unique identifier |
+| video_id | UUID FK | References `videos.id` |
+| index | INT | Segment order |
+| start_time | FLOAT | Start time in seconds |
+| end_time | FLOAT | End time in seconds |
+| text | TEXT | Transcript text |
+| keyword | TEXT[] nullable | Reserved for per-segment keyword expansion, currently unused |
 
-## Design Direction
+**summaries**
 
-Two architectural choices matter most:
+| Column | Type | Description |
+|--------|------|-------------|
+| id | UUID PK | Unique identifier |
+| video_id | UUID FK | References `videos.id` |
+| summary | TEXT | LLM summary |
+| keywords | TEXT[] | LLM keywords |
+| mvk | TEXT[] | Most valuable keywords |
+| created_at | TIMESTAMP | Created time |
 
-- Keep long-running media processing out of the API path
-- Separate asset identity from the underlying storage implementation
+**clips**
 
-That keeps the system responsive and makes it easier to support local files first, then cloud storage later.
+| Column | Type | Description |
+|--------|------|-------------|
+| id | UUID PK | Unique identifier |
+| video_id | UUID FK | References `videos.id` |
+| start_time | FLOAT | Clip start time |
+| end_time | FLOAT | Clip end time |
+| created_at | TIMESTAMP | Created time |
+
+**cloud_tokens**
+
+| Column | Type | Description |
+|--------|------|-------------|
+| id | UUID PK | Unique identifier |
+| provider | TEXT | Cloud provider, currently `dropbox` |
+| user_id | UUID nullable | Reserved for multi-user expansion |
+| access_token | TEXT | Access token |
+| refresh_token | TEXT | Refresh token |
+| account_id | TEXT | Dropbox account ID |
+| account_name | TEXT | Dropbox display name |
+| created_at | TIMESTAMP | Created time |
+| updated_at | TIMESTAMP | Updated time |
+
+## Search Direction
+
+Current search matches against:
+
+- `videos.filename`
+- `segments.text`
+- `summaries.keywords`
+- `summaries.mvk`
+
+The search is still PostgreSQL `ILIKE`-based, but `pg_trgm` and helper indexes are now applied to improve the current keyword search path.
+Results are grouped by video and return matched segments, matched keywords, and match types.
+
+## Design Principles
+
+- Keep long-running media processing outside the request path
+- Keep asset identity separate from storage implementation
 
 ## Next Steps
 
-The most likely near-term additions are:
-
-- PostgreSQL database persistence
-- Job state tracking
-- End-to-end async processing
-- LLM summary and keyword generation
-- Keyword-based search
-- Clip saving and sharing
-- Cloud storage integration
+- semantic search with pgvector
+- clip save/share APIs and UI
+- API-level tests
+- more cloud providers such as Vimeo and Google Drive

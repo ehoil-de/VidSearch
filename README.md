@@ -67,7 +67,11 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - 영상 카드에 MVK 키워드 표시 및 AI 요약 팝오버 구현
 - 영상 상세 모달 (AI 요약, 키워드, MVK, 세그먼트 타임스탬프, 메타데이터, 전체 텍스트, 썸네일) 구현
 - 영상 삭제 확인 다이얼로그 구현
-- `make dev` / `make install` 포함 Makefile 정비
+- 로컬 업로드 스트리밍 저장 (1MB 청크)
+- 삭제 시 DB 레코드 + 썸네일/메타데이터/오디오/전사 산출물 정리
+- `pg_trgm` + 조회/검색 인덱스 추가
+- backend `unittest` 기반 테스트 추가
+- `make dev` / `make install` / `make test` 포함 Makefile 정비
 
 ---
 
@@ -98,9 +102,11 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 **API 서버**
 
 - `POST /videos/analyze`는 파일을 받아 즉시 `video_id`를 반환하고, `BackgroundTasks`로 분석을 비동기 실행한다.
+- 로컬 업로드는 메모리 전체 적재 대신 1MB 청크 단위로 `/tmp/vidsearch`에 스트리밍 저장한다.
 - `POST /dropbox/analyze`는 Dropbox 경로를 받아 임시 다운로드 후 동일한 worker 파이프라인으로 분석한다.
 - Dropbox OAuth 토큰은 `cloud_tokens` 테이블에 저장하고, `GET /dropbox/files`로 영상 파일 목록을 조회한다.
 - 분석 상태와 결과는 PostgreSQL에 저장된다. 서버 재시작 후에도 유지된다.
+- `DELETE /videos/{video_id}`는 DB 레코드뿐 아니라 썸네일, 메타데이터, 추출 오디오, 청크 오디오, 전사 결과 디렉터리도 함께 정리한다.
 - 썸네일은 `backend/uploads/images/`에 저장되고 `/images/{filename}` 경로로 서빙된다.
 
 **프론트엔드**
@@ -124,6 +130,7 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/db/models.py`: SQLAlchemy ORM 모델 (Video, Segment, Summary, Clip, CloudToken)
 - `backend/db/database.py`: 비동기 DB 엔진 및 세션 설정
 - `backend/alembic/`: Alembic 마이그레이션 파일
+- `backend/tests/`: backend `unittest` 테스트
 - `alembic.ini`: Alembic 설정
 - `docker-compose.yml`: PostgreSQL 컨테이너 설정
 - `.env.example`: 환경변수 예시
@@ -215,7 +222,20 @@ make dev
 
 백엔드(`localhost:8000`)와 프론트엔드(`localhost:5173`)를 동시에 실행한다.
 
-### 5. Worker CLI 실행 (선택)
+### 5. 테스트 및 검증
+
+```bash
+make test
+```
+
+세부 실행:
+
+```bash
+make test-backend   # backend unittest
+make test-frontend  # frontend lint + build
+```
+
+### 6. Worker CLI 실행 (선택)
 
 ```bash
 make run-sample_vid.mp4                    # 메타데이터 + 오디오 + 썸네일 추출
@@ -235,7 +255,7 @@ python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --
 
 전사 결과는 아래 경로에 저장된다.
 
-- 전사 텍스트: `backend/uploads/transcripts/txt/<video_name>.txt`
-- 구간별 타임스탬프: `backend/uploads/transcripts/segments/<video_name>.segments.json`
+- 전사 텍스트: `backend/uploads/transcripts/txt/<video_id>/merged.txt`
+- 구간별 타임스탬프: `backend/uploads/transcripts/segments/<video_id>/merged.segments.json`
 
 ---

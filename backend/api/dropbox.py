@@ -213,6 +213,10 @@ async def _run_analyze_dropbox(
             video.status = "extracting"
             await db.commit()
 
+            async def set_stage(stage: str) -> None:
+                video.status = stage
+                await db.commit()
+
             loop = asyncio.get_event_loop()
             dbx = _make_dbx(refresh_token)
             link_result = await loop.run_in_executor(None, dbx.files_get_temporary_link, dropbox_path)
@@ -237,6 +241,7 @@ async def _run_analyze_dropbox(
                 analysis_language=analysis_language,
                 prompt=prompt,
                 audio_format=audio_format,
+                stage_callback=set_stage,
             )
 
             if not result["metadata"]["has_audio"]:

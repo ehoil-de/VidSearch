@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+from typing import Awaitable, Callable
 from backend.worker.services.media import extract_audio, probe_video, extract_thumbnail, split_audio
 from backend.worker.services.transcription import transcribe_audio
 from backend.worker.services.analysis import analyze_transcript
@@ -124,6 +125,7 @@ async def analyze_video(
     prompt: str = DEFAULT_TRANSCRIPTION_PROMPT,
     audio_format: str = "mp3",
     include_raw: bool = False,
+    stage_callback: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict:
     video_path = Path(video_path).expanduser().resolve()
     audio_output_dir = Path(audio_output_dir).expanduser().resolve()
@@ -151,6 +153,9 @@ async def analyze_video(
     transcript_segments_path = None
 
     if transcribe:
+        if stage_callback is not None:
+            await stage_callback("transcribing")
+
         # 4) 오디오를 청크로 분할하고 병렬 전사한다. 분할 불필요 시 원본 그대로 사용한다.
         stem = video_path.stem
         duration_sec = metadata.get("duration_seconds") or 0.0

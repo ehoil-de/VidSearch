@@ -1,12 +1,13 @@
 import uuid
-import json
+import shutil
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import Text, cast, or_, select
+from sqlalchemy.orm import selectinload
 
 from backend.worker.worker import analyze_video
 from backend.db.database import get_db, AsyncSessionLocal
@@ -31,6 +32,10 @@ app.mount("/images", StaticFiles(directory=str(IMAGES_DIR)), name="images")
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
+METADATA_DIR = Path(__file__).parent.parent / "uploads" / "metadata"
+AUDIO_DIR = Path(__file__).parent.parent / "uploads" / "audio"
+TRANSCRIPTS_DIR = Path(__file__).parent.parent / "uploads" / "transcripts"
+UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 
 def _serialize_video_result(video: Video, summary_row: Summary | None, segments: list[Segment]) -> dict:
@@ -56,6 +61,35 @@ def _serialize_video_result(video: Video, summary_row: Summary | None, segments:
     }
 
 
+async def _save_upload_file(upload: UploadFile, destination: Path) -> int:
+    size = 0
+    with destination.open("wb") as output:
+        while chunk := await upload.read(UPLOAD_CHUNK_SIZE):
+            output.write(chunk)
+            size += len(chunk)
+    await upload.close()
+    return size
+
+
+def _cleanup_generated_files(video: Video) -> None:
+    stem = str(video.id)
+
+    thumbnail_name = Path(video.thumbnail_url).name if video.thumbnail_url else f"{stem}.jpg"
+    image_path = IMAGES_DIR / thumbnail_name
+    image_path.unlink(missing_ok=True)
+
+    (METADATA_DIR / f"{stem}.json").unlink(missing_ok=True)
+
+    audio_path = AUDIO_DIR / f"{stem}.mp3"
+    audio_path.unlink(missing_ok=True)
+    wav_path = AUDIO_DIR / f"{stem}.wav"
+    wav_path.unlink(missing_ok=True)
+
+    shutil.rmtree(AUDIO_DIR / stem, ignore_errors=True)
+    shutil.rmtree(TRANSCRIPTS_DIR / "txt" / stem, ignore_errors=True)
+    shutil.rmtree(TRANSCRIPTS_DIR / "segments" / stem, ignore_errors=True)
+
+
 # ==========================================
 # 함수명: run_analyze
 # 인자:
@@ -79,7 +113,19 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
             video.status = "extracting"
             await db.commit()
 
-            result = await analyze_video(video_path, transcribe=transcribe, language=language, analysis_language=analysis_language, prompt=prompt, audio_format=audio_format)
+            async def set_stage(stage: str) -> None:
+                video.status = stage
+                await db.commit()
+
+            result = await analyze_video(
+                video_path,
+                transcribe=transcribe,
+                language=language,
+                analysis_language=analysis_language,
+                prompt=prompt,
+                audio_format=audio_format,
+                stage_callback=set_stage,
+            )
 
             if not result["metadata"]["has_audio"]:
                 raise ValueError("오디오 트랙이 없는 영상입니다.")
@@ -170,10 +216,7 @@ async def post_analyze_video(
     await db.refresh(video)
 
     video_path = UPLOAD_DIR / f"{video.id}{ext}"
-    content = await file.read()
-    video_path.write_bytes(content)
-
-    video.filesize = len(content)
+    video.filesize = await _save_upload_file(file, video_path)
     await db.commit()
 
     background_tasks.add_task(run_analyze, video.id, video_path, transcribe, language, analysis_language, prompt, note, audio_format)
@@ -240,26 +283,25 @@ async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
 @app.get("/videos")
 async def get_videos(db: AsyncSession = Depends(get_db)):
     result = await db.execute(
-        select(Video).where(Video.status == "completed").order_by(Video.created_at.desc())
+        select(Video)
+        .where(Video.status == "completed")
+        .options(selectinload(Video.segments), selectinload(Video.summary))
+        .order_by(Video.created_at.desc())
     )
     videos = result.scalars().all()
 
     output = []
     for video in videos:
-        segments = (await db.execute(
-            select(Segment).where(Segment.video_id == video.id).order_by(Segment.index)
-        )).scalars().all()
-
-        summary_row = (await db.execute(
-            select(Summary).where(Summary.video_id == video.id)
-        )).scalar_one_or_none()
-
         output.append({
             "video_id": str(video.id),
             "filename": video.filename,
             "file_size": video.filesize,
             "status": video.status,
-            "result": _serialize_video_result(video, summary_row, segments),
+            "result": _serialize_video_result(
+                video,
+                video.summary,
+                sorted(video.segments, key=lambda seg: seg.index),
+            ),
         })
 
     return output
@@ -274,15 +316,35 @@ async def search_videos(q: str, db: AsyncSession = Depends(get_db)):
     pattern = f"%{query}%"
     query_lower = query.lower()
 
-    completed_videos = (await db.execute(
-        select(Video).where(Video.status == "completed").order_by(Video.created_at.desc())
+    matched_video_ids = (await db.execute(
+        select(Video.id)
+        .select_from(Video)
+        .outerjoin(Segment, Segment.video_id == Video.id)
+        .outerjoin(Summary, Summary.video_id == Video.id)
+        .where(Video.status == "completed")
+        .where(or_(
+            Video.filename.ilike(pattern),
+            Segment.text.ilike(pattern),
+            cast(Summary.keywords, Text).ilike(pattern),
+            cast(Summary.mvk, Text).ilike(pattern),
+        ))
+        .distinct()
     )).scalars().all()
 
-    summaries = (await db.execute(select(Summary))).scalars().all()
-    summaries_by_video = {summary.video_id: summary for summary in summaries}
+    if not matched_video_ids:
+        return []
+
+    completed_videos = (await db.execute(
+        select(Video)
+        .where(Video.id.in_(matched_video_ids))
+        .options(selectinload(Video.segments), selectinload(Video.summary))
+        .order_by(Video.created_at.desc())
+    )).scalars().all()
 
     matched_segments = (await db.execute(
-        select(Segment).where(Segment.text.ilike(pattern)).order_by(Segment.video_id, Segment.index)
+        select(Segment)
+        .where(Segment.video_id.in_(matched_video_ids), Segment.text.ilike(pattern))
+        .order_by(Segment.video_id, Segment.index)
     )).scalars().all()
 
     matched_segments_by_video: dict[uuid.UUID, list[Segment]] = {}
@@ -291,7 +353,7 @@ async def search_videos(q: str, db: AsyncSession = Depends(get_db)):
 
     output = []
     for video in completed_videos:
-        summary_row = summaries_by_video.get(video.id)
+        summary_row = video.summary
         video_matched_segments = matched_segments_by_video.get(video.id, [])
 
         matched_keywords: list[str] = []
@@ -315,10 +377,6 @@ async def search_videos(q: str, db: AsyncSession = Depends(get_db)):
         if not (filename_match or segment_match or keyword_match or mvk_match):
             continue
 
-        all_segments = (await db.execute(
-            select(Segment).where(Segment.video_id == video.id).order_by(Segment.index)
-        )).scalars().all()
-
         match_types: list[str] = []
         if filename_match:
             match_types.append("filename")
@@ -334,7 +392,11 @@ async def search_videos(q: str, db: AsyncSession = Depends(get_db)):
             "filename": video.filename,
             "file_size": video.filesize,
             "status": video.status,
-            "result": _serialize_video_result(video, summary_row, all_segments),
+            "result": _serialize_video_result(
+                video,
+                summary_row,
+                sorted(video.segments, key=lambda seg: seg.index),
+            ),
             "match_types": match_types,
             "matched_keywords": matched_keywords,
             "matched_segments": [
@@ -377,5 +439,6 @@ async def delete_video(video_id: str, db: AsyncSession = Depends(get_db)):
 
     await db.delete(video)
     await db.commit()
+    _cleanup_generated_files(video)
 
     return {"detail": "삭제되었습니다."}
