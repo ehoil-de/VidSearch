@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
-import { ChevronRight, Folder, FileVideo, Loader2, ChevronLeft } from "lucide-react";
+import { ChevronRight, Folder, FileVideo, Loader2, ChevronLeft, LogOut } from "lucide-react";
 
 const API_BASE = "/api";
 
@@ -21,6 +21,7 @@ interface DropboxBrowserProps {
   accountName: string;
   onSelect: (path: string) => void;
   onClose: () => void;
+  onDisconnect: () => void;
 }
 
 function formatSize(bytes: number): string {
@@ -28,9 +29,10 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export function DropboxBrowser({ open, accountName, onSelect, onClose }: DropboxBrowserProps) {
+export function DropboxBrowser({ open, accountName, onSelect, onClose, onDisconnect }: DropboxBrowserProps) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([{ name: "Dropbox", path: "" }]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -84,6 +86,27 @@ export function DropboxBrowser({ open, accountName, onSelect, onClose }: Dropbox
     if (!selectedPath) return;
     onSelect(selectedPath);
   }, [selectedPath, onSelect]);
+
+  const handleDisconnect = useCallback(async () => {
+    if (disconnecting) return;
+    setDisconnecting(true);
+    setError(null);
+    try {
+      const res = await fetch(`${API_BASE}/auth/dropbox/disconnect`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail ?? "Dropbox 연결 해제에 실패했습니다.");
+      }
+      setEntries([]);
+      setSelectedPath(null);
+      onDisconnect();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Dropbox 연결 해제에 실패했습니다.");
+    } finally {
+      setDisconnecting(false);
+    }
+  }, [disconnecting, onClose, onDisconnect]);
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
@@ -166,20 +189,31 @@ export function DropboxBrowser({ open, accountName, onSelect, onClose }: Dropbox
           )}
         </div>
 
-        <div className="flex justify-end gap-2 pt-2 border-t border-border flex-shrink-0">
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-border flex-shrink-0">
           <button
-            onClick={onClose}
-            className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-muted transition-colors"
+            onClick={handleDisconnect}
+            disabled={disconnecting}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Dropbox 연결 해제"
           >
-            취소
+            <LogOut className="w-4 h-4" />
+            연결 해제
           </button>
-          <button
-            onClick={handleConfirm}
-            disabled={!selectedPath}
-            className="px-4 py-2 text-sm rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            선택
-          </button>
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={onClose}
+              className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-muted transition-colors"
+            >
+              취소
+            </button>
+            <button
+              onClick={handleConfirm}
+              disabled={!selectedPath}
+              className="px-4 py-2 text-sm rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              선택
+            </button>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

@@ -15,6 +15,7 @@ The current version emphasizes:
 
 - local video processing with Python
 - Dropbox OAuth integration for cloud source connection and file browsing
+- Google Drive OAuth integration for cloud source connection and file browsing
 - metadata extraction with `ffprobe`
 - audio extraction with `ffmpeg` with selectable MP3/WAV output
 - thumbnail extraction with `ffmpeg`
@@ -24,7 +25,7 @@ The current version emphasizes:
 - async worker pipeline plus CLI entry point
 - FastAPI upload, polling, listing, search, and delete APIs
 - PostgreSQL-backed search over filenames, segments, keywords, and MVK
-- React + Vite frontend with upload, progress, library, search, Dropbox browser, and detail modal
+- React + Vite frontend with upload, progress, library, search, Dropbox/Google Drive browsers, and detail modal
 
 **This project is currently in progress.**
 
@@ -32,14 +33,16 @@ The current version emphasizes:
 
 ## What Is Built
 
-- Worker-side pipeline for local video and Dropbox-backed video analysis
+- Worker-side pipeline for local video, Dropbox-backed video, and Google Drive-backed video analysis
 - Structured video metadata extraction with `ffprobe`
 - Mono `16 kHz` audio extraction with `ffmpeg` (`mp3` or `wav`)
 - Thumbnail extraction at the 5-second mark
 - Long-video chunk splitting with overlap-aware merge logic
 - OpenAI Whisper transcription with `.txt` and `.segments.json` output
 - GPT-4.1-mini summary, keywords, and MVK generation
-- FastAPI endpoints for upload, Dropbox analysis, polling, listing, search, delete, and image serving
+- FastAPI endpoints for upload, Dropbox/Google Drive analysis, polling, listing, search, delete, and image serving
+- VidSearch-internal virtual folders for organizing and moving videos/clips
+- clip save, delete, and clip library metadata generation APIs
 - Local upload streaming to `/tmp/vidsearch` in 1MB chunks
 - Cleanup of DB rows plus generated thumbnail / metadata / audio / transcript artifacts on delete
 - `pg_trgm` plus search/listing indexes for the current keyword search flow
@@ -50,7 +53,7 @@ The current version emphasizes:
 
 ## Pipeline Flow
 
-> local upload or Dropbox path selection
+> local upload, Dropbox path selection, or Google Drive file selection
 > -> `ffprobe` metadata extraction
 > -> `ffmpeg` thumbnail extraction
 > -> `ffmpeg` audio extraction (`mp3` or `wav`)
@@ -76,8 +79,10 @@ The current version emphasizes:
 - `POST /videos/analyze` stores the upload temporarily and returns `video_id` immediately
 - local uploads are streamed to `/tmp/vidsearch` in 1MB chunks instead of being read fully into memory
 - `POST /dropbox/analyze` downloads a temporary Dropbox link and runs the same worker pipeline
+- `POST /google-drive/analyze` downloads the selected Google Drive file and runs the same worker pipeline
 - `DELETE /videos/{video_id}` removes both DB records and generated artifact files
 - thumbnails are served from `/images/{filename}`
+- clip ranges can be saved from transcript segments, deleted, and converted into clip library metadata manually or with AI
 
 **Frontend**
 
@@ -85,6 +90,8 @@ The current version emphasizes:
 - shows upload progress and recent completion state
 - uses `/videos` when the search box is empty and `/search` when a query is present
 - groups search results by video and shows matched segments plus keywords
+- supports segment-based clip saving, clip deletion, and clip library metadata generation in the detail modal
+- supports folder creation, folder filtering, and folder selection during upload/cloud analysis/clip saving
 
 ---
 
@@ -94,8 +101,9 @@ The current version emphasizes:
 - `backend/worker/services/media.py`: metadata, audio, chunking, thumbnail logic
 - `backend/worker/services/transcription.py`: Whisper transcription logic
 - `backend/worker/services/analysis.py`: GPT-4.1-mini summary / keyword / MVK logic
-- `backend/api/main.py`: FastAPI app for upload, polling, listing, search, delete, and image serving
+- `backend/api/main.py`: FastAPI app for upload, polling, listing, search, clips, delete, and image serving
 - `backend/api/dropbox.py`: Dropbox OAuth, browser, and Dropbox analysis API
+- `backend/api/google_drive.py`: Google Drive OAuth, browser, and Google Drive analysis API
 - `backend/db/models.py`: SQLAlchemy ORM models
 - `backend/db/database.py`: async database engine and session setup
 - `backend/alembic/`: Alembic migrations
@@ -107,9 +115,9 @@ The current version emphasizes:
 
 ## Limitations
 
-- only Dropbox is implemented for cloud integration right now
+- Dropbox and Google Drive are implemented; Vimeo is deferred because Video File Access is gated by account permissions
 - search is still PostgreSQL `ILIKE` keyword matching, not semantic search
-- clip save/share is still only represented at the DB model layer
+- clip saving and clip library metadata generation are implemented; share links and actual video segment export are not implemented yet
 - token storage is still MVP-style single-user storage
 
 ---
@@ -118,8 +126,8 @@ The current version emphasizes:
 
 - semantic search with pgvector
 - improved keyword ranking and highlighting
-- more cloud providers such as Vimeo and Google Drive
-- clip save/share APIs and UI
+- harden cloud provider permissions and reduce OAuth scope where possible
+- clip share links and video segment export
 - broader API-level automated tests
 
 ---

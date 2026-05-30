@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-- Current flow: local upload or Dropbox path -> `ffprobe` metadata -> `ffmpeg` thumbnail/audio -> chunk split -> parallel Whisper transcription -> GPT-4.1-mini analysis -> PostgreSQL persistence.
+- Current flow: local upload, Dropbox path, or Google Drive file -> `ffprobe` metadata -> `ffmpeg` thumbnail/audio -> chunk split -> parallel Whisper transcription -> GPT-4.1-mini analysis -> PostgreSQL persistence.
 - Main implementation lives in `backend/worker/services/media.py`, `backend/worker/services/transcription.py`, `backend/worker/services/analysis.py`, and `backend/worker/worker.py`.
 
 ## Current Flow
@@ -75,6 +75,7 @@ The system stores structured results in:
 - `videos`
 - `segments`
 - `summaries`
+- `clips`
 - `cloud_tokens`
 
 ### 8. Search
@@ -102,6 +103,7 @@ Inputs:
 
 - local video file upload
 - Dropbox file path via `/dropbox/analyze`
+- Google Drive file ID via `/google-drive/analyze`
 
 File outputs:
 
@@ -114,7 +116,7 @@ File outputs:
 
 Database outputs:
 
-- `videos`, `segments`, `summaries`, `cloud_tokens`
+- `videos`, `segments`, `summaries`, `clips`, `cloud_tokens`
 
 ## Requirements
 
@@ -134,5 +136,5 @@ Database outputs:
 
 - semantic search with pgvector
 - better ranking and highlighting
-- more cloud providers
-- clip save/share workflows
+- harden Dropbox/Google Drive permissions and error handling
+- clip share links and video segment export

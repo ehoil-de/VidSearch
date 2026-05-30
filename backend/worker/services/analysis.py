@@ -87,3 +87,45 @@ def analyze_transcript(
         "keywords": result.get("keywords", []),
         "mvk": result.get("mvk", []),
     }
+
+
+def analyze_clip_text(
+    text: str,
+    *,
+    model: str = "gpt-4.1-mini",
+    language: str = "ko",
+) -> dict[str, Any]:
+    if not text or not text.strip():
+        raise ValueError("클립 자막이 비어 있습니다.")
+
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is not set.")
+
+    client = OpenAI(api_key=api_key)
+
+    system_prompt = (
+        f"All output text must be written in the language specified by '{language}'.\n"
+        "You create concise metadata for a saved video clip library item.\n"
+        "Return only valid JSON with exactly these fields:\n"
+        "- title: short string, up to 40 characters\n"
+        "- description: 1-3 concise sentences explaining what happens in this clip\n"
+        "- keywords: array of up to 6 short keywords\n\n"
+        f"Clip transcript:\n{text}"
+    )
+
+    response = client.chat.completions.create(
+        model=model,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": "Create clip library metadata."},
+        ],
+    )
+
+    result = json.loads(response.choices[0].message.content)
+    return {
+        "title": result.get("title", ""),
+        "description": result.get("description", ""),
+        "keywords": result.get("keywords", []),
+    }

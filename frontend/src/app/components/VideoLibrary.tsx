@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import type { Video } from "../types";
+import type { Folder, Video } from "../types";
 import { Play, Search, Trash2, FileText } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -12,10 +12,23 @@ function DropboxIcon({ className }: { className?: string }) {
   );
 }
 
+function GoogleDriveIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor">
+      <path d="M8.5 3h7l8.5 14.7-3.5 6.1L12 9.1 3.5 23.8 0 17.7 8.5 3z" />
+      <path d="M8.5 3 12 9.1 3.5 23.8H0L8.5 3z" opacity=".72" />
+      <path d="M15.5 3 24 17.7h-7L8.5 3h7z" opacity=".86" />
+      <path d="M3.5 23.8 7 17.7h17l-3.5 6.1h-17z" opacity=".58" />
+    </svg>
+  );
+}
+
 interface VideoLibraryProps {
   videos: Video[];
+  folders: Folder[];
   onVideoClick: (video: Video) => void;
   onVideoDelete: (video: Video, e: React.MouseEvent) => void;
+  onVideoMove: (video: Video, folderId: string | null) => void;
   searchQuery: string;
 }
 
@@ -35,7 +48,7 @@ function formatFileSize(bytes: number): string {
   return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
 }
 
-export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery }: VideoLibraryProps) {
+export function VideoLibrary({ videos, folders, onVideoClick, onVideoDelete, onVideoMove, searchQuery }: VideoLibraryProps) {
   const [deleteTarget, setDeleteTarget] = useState<Video | null>(null);
   const [summaryPopoverId, setSummaryPopoverId] = useState<string | null>(null);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -108,6 +121,10 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                     {video.result?.metadata?.source_cloud === 'dropbox' ? (
                       <div className="bg-black/60 backdrop-blur-sm text-white px-1.5 py-1 rounded" title="Dropbox">
                         <DropboxIcon className="w-3 h-3" />
+                      </div>
+                    ) : video.result?.metadata?.source_cloud === 'google_drive' ? (
+                      <div className="bg-black/60 backdrop-blur-sm text-white px-1.5 py-1 rounded" title="Google Drive">
+                        <GoogleDriveIcon className="w-3 h-3" />
                       </div>
                     ) : (
                       <div className="bg-black/60 backdrop-blur-sm text-white text-xs px-2 py-1 rounded opacity-70">
@@ -188,18 +205,34 @@ export function VideoLibrary({ videos, onVideoClick, onVideoDelete, searchQuery 
                     </div>
                   </div>
 
-                  {isSearchMode && matchedKeywords.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {matchedKeywords.map((kw, i) => (
-                        <span key={i} className="text-xs bg-primary/10 text-primary rounded-full px-2 py-0.5">
-                          {kw}
-                        </span>
+                  <div className="mb-3">
+                    <select
+                      value={video.folderId ?? ""}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => onVideoMove(video, e.target.value || null)}
+                      className="w-full h-8 rounded-md border border-border bg-background px-2 text-xs text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
+                    >
+                      <option value="">Unfiled</option>
+                      {folders.map(folder => (
+                        <option key={folder.id} value={folder.id}>{folder.name}</option>
                       ))}
+                    </select>
+                  </div>
+
+                  {isSearchMode && matchedKeywords.length > 0 && (
+                    <div className="mt-2 max-h-16 overflow-y-auto pr-1">
+                      <div className="flex flex-wrap gap-1.5">
+                        {matchedKeywords.map((kw, i) => (
+                          <span key={i} className="text-xs bg-primary/10 text-primary rounded-full px-2 py-0.5">
+                            {kw}
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   )}
 
                   {isSearchMode && matchedSegments.length > 0 ? (
-                    <div className="mt-3 space-y-2">
+                    <div className="mt-3 max-h-44 overflow-y-auto pr-1 space-y-2">
                       {matchedSegments.map((segment) => (
                         <div key={`${video.id}-${segment.id}-${segment.start}`} className="bg-primary/10 border border-primary/20 rounded px-3 py-2">
                           <p className="text-xs text-primary mb-1">{formatTime(segment.start)}</p>

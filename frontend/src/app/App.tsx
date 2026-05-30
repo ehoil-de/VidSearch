@@ -4,13 +4,13 @@ import type { UploadOptions } from "./components/UploadModal";
 import { AnalysisSidebar } from "./components/AnalysisSidebar";
 import { VideoDetailModal } from "./components/VideoDetailModal";
 import { VideoLibrary } from "./components/VideoLibrary";
-import type { Video, AnalysisStatus, Segment } from "./types";
+import type { Video, AnalysisStatus, Segment, Folder } from "./types";
 import { Logo } from "./components/Logo";
 import { Input } from "./components/ui/input";
-import { Search } from "lucide-react";
+import { Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { motion } from "motion/react";
 
-interface DropboxStatus {
+interface CloudStatus {
   connected: boolean;
   configured?: boolean;
   account_name?: string;
@@ -35,16 +35,22 @@ export default function App() {
   const [selectedVideo, setSelectedVideo] = useState<Video | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [dropboxStatus, setDropboxStatus] = useState<DropboxStatus | null>(null);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [selectedFolderId, setSelectedFolderId] = useState<string>("all");
+  const [dropboxStatus, setDropboxStatus] = useState<CloudStatus | null>(null);
+  const [googleDriveStatus, setGoogleDriveStatus] = useState<CloudStatus | null>(null);
   const pollingRefs = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+  const uploadFolderId = selectedFolderId === "all" || selectedFolderId === "unfiled" ? null : selectedFolderId;
 
   // 초기 진입 시 분석 완료된 영상 목록을 가져온다.
   const loadVideos = useCallback(() => {
-    fetch(`${API_BASE}/videos`)
+    const params = selectedFolderId === "all" ? "" : `?folder_id=${encodeURIComponent(selectedFolderId)}`;
+    fetch(`${API_BASE}/videos${params}`)
       .then(res => res.json())
-      .then((data: Array<{video_id: string; filename: string; file_size: number; status: string; result: Video['result']}>) => {
+      .then((data: Array<{video_id: string; folder_id?: string | null; filename: string; file_size: number; status: string; result: Video['result']}>) => {
         const loaded: Video[] = data.map(v => ({
           id: v.video_id,
+          folderId: v.folder_id ?? null,
           filename: v.filename,
           fileSize: v.file_size,
           status: 'done',
@@ -54,30 +60,50 @@ export default function App() {
         setVideos(loaded);
       })
       .catch(() => {});
+  }, [selectedFolderId]);
+
+  const loadFolders = useCallback(() => {
+    fetch(`${API_BASE}/folders`)
+      .then(res => res.json())
+      .then((data: Folder[]) => setFolders(data))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
     loadVideos();
   }, [loadVideos]);
 
+  useEffect(() => {
+    loadFolders();
+  }, [loadFolders]);
+
   // Dropbox 버튼 상태와 계정명을 그리기 위한 상태 조회다.
   const fetchDropboxStatus = useCallback(() => {
     fetch(`${API_BASE}/auth/dropbox/status`)
       .then(res => res.json())
-      .then((data: DropboxStatus) => setDropboxStatus(data))
+      .then((data: CloudStatus) => setDropboxStatus(data))
+      .catch(() => {});
+  }, []);
+
+  const fetchGoogleDriveStatus = useCallback(() => {
+    fetch(`${API_BASE}/auth/google-drive/status`)
+      .then(res => res.json())
+      .then((data: CloudStatus) => setGoogleDriveStatus(data))
       .catch(() => {});
   }, []);
 
   useEffect(() => {
     fetchDropboxStatus();
+    fetchGoogleDriveStatus();
 
     // OAuth callback 이후 붙는 쿼리스트링을 지우고 상태를 다시 동기화한다.
     const params = new URLSearchParams(window.location.search);
-    if (params.has("dropbox")) {
+    if (params.has("dropbox") || params.has("google_drive")) {
       window.history.replaceState({}, "", window.location.pathname);
       fetchDropboxStatus();
+      fetchGoogleDriveStatus();
     }
-  }, [fetchDropboxStatus]);
+  }, [fetchDropboxStatus, fetchGoogleDriveStatus]);
 
   useEffect(() => {
     const query = searchQuery.trim();
@@ -89,7 +115,8 @@ export default function App() {
 
     // 타이핑 중 매 요청을 막기 위해 짧은 debounce를 둔다.
     const timer = setTimeout(() => {
-      fetch(`${API_BASE}/search?q=${encodeURIComponent(query)}`)
+      const folderParam = selectedFolderId === "all" ? "" : `&folder_id=${encodeURIComponent(selectedFolderId)}`;
+      fetch(`${API_BASE}/search?q=${encodeURIComponent(query)}${folderParam}`)
         .then(async (res) => {
           if (!res.ok) {
             const data = await res.json().catch(() => ({}));
@@ -101,6 +128,7 @@ export default function App() {
           video_id: string;
           filename: string;
           file_size: number;
+          folder_id?: string | null;
           status: string;
           result: Video["result"];
           match_types?: string[];
@@ -109,6 +137,7 @@ export default function App() {
         }>) => {
           const loaded: Video[] = data.map(v => ({
             id: v.video_id,
+            folderId: v.folder_id ?? null,
             filename: v.filename,
             fileSize: v.file_size,
             status: 'done',
@@ -130,7 +159,7 @@ export default function App() {
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, selectedFolderId]);
 
   const updateVideo = useCallback((id: string, patch: Partial<Video>) => {
     setVideos(prev => prev.map(v => v.id === id ? { ...v, ...patch } : v));
@@ -150,7 +179,7 @@ export default function App() {
         const progress = STATUS_PROGRESS[status] ?? 0;
 
         if (status === 'completed') {
-          updateVideo(videoId, { status, progress, result: data.result });
+          updateVideo(videoId, { status, progress, result: data.result, folderId: data.folder_id ?? undefined });
           // 검색 중이 아닐 때만 기본 라이브러리 목록을 새로 동기화한다.
           if (!searchQuery.trim()) {
             loadVideos();
@@ -177,6 +206,7 @@ export default function App() {
     const tempId = `temp-${Date.now()}`;
     const newVideo: Video = {
       id: tempId,
+      folderId: options.folderId,
       filename: file.name,
       fileSize: file.size,
       status: 'uploading',
@@ -195,6 +225,7 @@ export default function App() {
         if (options.prompt) formData.append("prompt", options.prompt);
       }
       if (!options.transcribe && options.note) formData.append("note", options.note);
+      if (options.folderId) formData.append("folder_id", options.folderId);
 
       const res = await fetch(`${API_BASE}/videos/analyze`, {
         method: "POST",
@@ -229,6 +260,7 @@ export default function App() {
     const tempId = `temp-${Date.now()}`;
     const newVideo: Video = {
       id: tempId,
+      folderId: options.folderId,
       filename,
       fileSize: 0,
       status: 'uploading',
@@ -247,8 +279,62 @@ export default function App() {
         if (options.prompt) formData.append("prompt", options.prompt);
       }
       if (!options.transcribe && options.note) formData.append("note", options.note);
+      if (options.folderId) formData.append("folder_id", options.folderId);
 
       const res = await fetch(`${API_BASE}/dropbox/analyze`, {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail ?? `HTTP ${res.status}`);
+      }
+
+      const { video_id } = await res.json();
+
+      setVideos(prev => prev.map(v =>
+        v.id === tempId
+          ? { ...v, id: video_id, status: 'extracting', progress: STATUS_PROGRESS.extracting }
+          : v
+      ));
+
+      startPolling(video_id);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : '분석 시작 실패';
+      setVideos(prev => prev.map(v =>
+        v.id === tempId ? { ...v, status: 'error', error: msg } : v
+      ));
+    }
+  }, [startPolling]);
+
+  const handleGoogleDriveAnalyze = useCallback(async (file: { id: string; name: string }, options: UploadOptions) => {
+    const tempId = `temp-${Date.now()}`;
+    const newVideo: Video = {
+      id: tempId,
+      folderId: options.folderId,
+      filename: file.name,
+      fileSize: 0,
+      status: 'uploading',
+      progress: STATUS_PROGRESS.uploading,
+    };
+    setVideos(prev => [newVideo, ...prev]);
+
+    try {
+      const formData = new FormData();
+      formData.append("file_id", file.id);
+      formData.append("filename", file.name);
+      formData.append("transcribe", String(options.transcribe));
+      if (options.transcribe) {
+        formData.append("audio_format", options.audioFormat);
+        formData.append("language", options.language);
+        formData.append("analysis_language", options.analysisLanguage);
+        if (options.prompt) formData.append("prompt", options.prompt);
+      }
+      if (!options.transcribe && options.note) formData.append("note", options.note);
+      if (options.folderId) formData.append("folder_id", options.folderId);
+
+      const res = await fetch(`${API_BASE}/google-drive/analyze`, {
         method: "POST",
         body: formData,
       });
@@ -285,6 +371,60 @@ export default function App() {
     setVideos(prev => prev.filter(v => v.id !== video.id));
     setSearchResults(prev => prev?.filter(v => v.id !== video.id) ?? null);
   }, []);
+
+  const handleFolderCreate = useCallback(async () => {
+    const name = window.prompt("새 폴더 이름");
+    if (!name?.trim()) return;
+    const res = await fetch(`${API_BASE}/folders`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim() }),
+    });
+    if (res.ok) {
+      const folder: Folder = await res.json();
+      setFolders(prev => [...prev, folder].sort((a, b) => a.name.localeCompare(b.name)));
+      setSelectedFolderId(folder.id);
+    }
+  }, []);
+
+  const handleFolderRename = useCallback(async (folder: Folder) => {
+    const name = window.prompt("폴더 이름 변경", folder.name);
+    if (!name?.trim() || name.trim() === folder.name) return;
+    const res = await fetch(`${API_BASE}/folders/${folder.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim() }),
+    });
+    if (res.ok) {
+      const updated: Folder = await res.json();
+      setFolders(prev => prev.map(item => item.id === updated.id ? updated : item).sort((a, b) => a.name.localeCompare(b.name)));
+    }
+  }, []);
+
+  const handleFolderDelete = useCallback(async (folder: Folder) => {
+    if (!window.confirm(`"${folder.name}" 폴더를 삭제할까요? 영상과 클립은 Unfiled로 이동합니다.`)) return;
+    const res = await fetch(`${API_BASE}/folders/${folder.id}`, { method: "DELETE" });
+    if (!res.ok) return;
+    setFolders(prev => prev.filter(item => item.id !== folder.id));
+    if (selectedFolderId === folder.id) {
+      setSelectedFolderId("all");
+    }
+    loadVideos();
+  }, [loadVideos, selectedFolderId]);
+
+  const handleVideoMove = useCallback(async (video: Video, folderId: string | null) => {
+    const res = await fetch(`${API_BASE}/videos/${video.id}/folder`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder_id: folderId }),
+    });
+    if (!res.ok) return;
+    setVideos(prev => prev.map(v => v.id === video.id ? { ...v, folderId } : v));
+    setSearchResults(prev => prev?.map(v => v.id === video.id ? { ...v, folderId } : v) ?? null);
+    if (selectedFolderId !== "all") {
+      loadVideos();
+    }
+  }, [loadVideos, selectedFolderId]);
 
   const handleVideoClick = useCallback((video: Video) => {
     if (video.status === 'completed' || video.status === 'done') {
@@ -323,7 +463,13 @@ export default function App() {
             <VideoUpload
               onVideoUpload={handleVideoUpload}
               onDropboxAnalyze={handleDropboxAnalyze}
+              onGoogleDriveAnalyze={handleGoogleDriveAnalyze}
+              folders={folders}
+              selectedFolderId={uploadFolderId}
               dropboxStatus={dropboxStatus}
+              googleDriveStatus={googleDriveStatus}
+              onDropboxStatusChange={fetchDropboxStatus}
+              onGoogleDriveStatusChange={fetchGoogleDriveStatus}
               disabled={isUploading}
             />
           </div>
@@ -331,13 +477,87 @@ export default function App() {
       </motion.header>
 
       <div className="flex">
+        <aside className="hidden lg:block w-56 shrink-0 border-r border-border min-h-[calc(100vh-61px)] px-4 py-4">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-medium text-muted-foreground">Folders</h2>
+            <button
+              onClick={handleFolderCreate}
+              className="flex h-7 w-7 items-center justify-center rounded border border-border hover:bg-muted"
+              title="폴더 생성"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="space-y-1">
+            {[
+              { id: "all", name: "All" },
+              { id: "unfiled", name: "Unfiled" },
+            ].map(folder => (
+              <div
+                key={folder.id}
+                className={`group flex items-center rounded-md text-sm transition-colors ${
+                  selectedFolderId === folder.id
+                    ? "bg-primary/10 text-primary"
+                    : "hover:bg-muted text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <button
+                  onClick={() => setSelectedFolderId(folder.id)}
+                  className="min-w-0 flex-1 truncate px-3 py-2 text-left"
+                >
+                  {folder.name}
+                </button>
+              </div>
+            ))}
+            {folders.map(folder => (
+              <div
+                key={folder.id}
+                className={`group flex items-center rounded-md text-sm transition-colors ${
+                  selectedFolderId === folder.id
+                    ? "bg-primary/10 text-primary"
+                    : "hover:bg-muted text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <button
+                  onClick={() => setSelectedFolderId(folder.id)}
+                  className="min-w-0 flex-1 truncate px-3 py-2 text-left"
+                >
+                  {folder.name}
+                </button>
+                <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100">
+                  <button
+                    onClick={() => handleFolderRename(folder)}
+                    className="flex h-7 w-7 items-center justify-center rounded hover:bg-background/70"
+                    title="폴더 이름 변경"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => handleFolderDelete(folder)}
+                    className="flex h-7 w-7 items-center justify-center rounded hover:bg-red-500/10 hover:text-red-500"
+                    title="폴더 삭제"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
         <main className="flex-1 px-8 py-4 xl:mr-96 lg:mr-80 md:mr-72 mr-0">
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ delay: 0.2 }}
           >
-            <VideoLibrary videos={libraryVideos} onVideoClick={handleVideoClick} onVideoDelete={handleVideoDelete} searchQuery={searchQuery} />
+            <VideoLibrary
+              videos={libraryVideos}
+              folders={folders}
+              onVideoClick={handleVideoClick}
+              onVideoDelete={handleVideoDelete}
+              onVideoMove={handleVideoMove}
+              searchQuery={searchQuery}
+            />
             {searchError && (
               <p className="mt-4 text-sm text-red-500">{searchError}</p>
             )}
@@ -349,6 +569,7 @@ export default function App() {
 
       <VideoDetailModal
         video={selectedVideo}
+        folders={folders}
         open={isDetailOpen}
         onClose={() => {
           setIsDetailOpen(false);

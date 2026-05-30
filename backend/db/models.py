@@ -16,6 +16,7 @@ class Video(Base):
     __tablename__ = "videos"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("folders.id", ondelete="SET NULL"), nullable=True)
     filename: Mapped[str] = mapped_column(Text, nullable=False)
     filesize: Mapped[int] = mapped_column(BigInteger, nullable=False)
     status: Mapped[str | None] = mapped_column(Text)
@@ -38,6 +39,29 @@ class Video(Base):
     segments: Mapped[list["Segment"]] = relationship("Segment", back_populates="video", cascade="all, delete-orphan")
     summary: Mapped["Summary | None"] = relationship("Summary", back_populates="video", cascade="all, delete-orphan", uselist=False)
     clips: Mapped[list["Clip"]] = relationship("Clip", back_populates="video", cascade="all, delete-orphan")
+    folder: Mapped["Folder | None"] = relationship("Folder", back_populates="videos")
+
+
+class Folder(Base):
+    # VidSearch 내부 라이브러리에서 영상과 클립을 정리하는 가상 폴더다.
+    __tablename__ = "folders"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("folders.id", ondelete="CASCADE"), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow, server_default=func.now())
+
+    parent: Mapped["Folder | None"] = relationship("Folder", remote_side=[id], back_populates="children")
+    children: Mapped[list["Folder"]] = relationship(
+        "Folder",
+        back_populates="parent",
+        cascade="all, delete-orphan",
+        single_parent=True,
+    )
+    videos: Mapped[list["Video"]] = relationship("Video", back_populates="folder")
+    clips: Mapped[list["Clip"]] = relationship("Clip", back_populates="folder")
 
 
 class Segment(Base):
@@ -75,11 +99,19 @@ class Clip(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     video_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("folders.id", ondelete="SET NULL"), nullable=True)
     start_time: Mapped[float] = mapped_column(Float, nullable=False)
     end_time: Mapped[float] = mapped_column(Float, nullable=False)
+    transcript_text: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    keywords: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    generation_source: Mapped[str | None] = mapped_column(Text)
+    generated_at: Mapped[datetime | None] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
 
     video: Mapped["Video"] = relationship("Video", back_populates="clips")
+    folder: Mapped["Folder | None"] = relationship("Folder", back_populates="clips")
 
 
 class CloudToken(Base):

@@ -13,13 +13,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import AsyncSessionLocal, get_db
-from backend.db.models import CloudToken, Segment, Summary, Video
+from backend.db.models import CloudToken, Folder, Segment, Summary, Video
 from backend.worker.worker import analyze_video
 
-APP_KEY = os.getenv("Dropbox_App_Key", "")
-APP_SECRET = os.getenv("Dropbox_App_Secret", "")
-REDIRECT_URI = os.getenv("DROPBOX_REDIRECT_URI", "http://localhost:8000/auth/dropbox/callback")
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
@@ -27,9 +23,19 @@ VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 router = APIRouter()
 
 
+def _dropbox_settings() -> tuple[str, str, str, str]:
+    return (
+        os.getenv("Dropbox_App_Key", ""),
+        os.getenv("Dropbox_App_Secret", ""),
+        os.getenv("DROPBOX_REDIRECT_URI", "http://localhost:8000/auth/dropbox/callback"),
+        os.getenv("FRONTEND_URL", "http://localhost:5173"),
+    )
+
+
 # Dropbox 앱 설정이 빠졌을 때는 API 진입 초기에 명시적으로 막는다.
 def _ensure_dropbox_configured() -> None:
-    if not APP_KEY or not APP_SECRET:
+    app_key, app_secret, _, _ = _dropbox_settings()
+    if not app_key or not app_secret:
         raise HTTPException(
             status_code=503,
             detail="Dropbox 연동 설정이 비어 있습니다. Dropbox_App_Key와 Dropbox_App_Secret을 확인하세요.",
@@ -38,10 +44,11 @@ def _ensure_dropbox_configured() -> None:
 
 # refresh token 기반 Dropbox 클라이언트를 생성한다.
 def _make_dbx(refresh_token: str) -> dropbox.Dropbox:
+    app_key, app_secret, _, _ = _dropbox_settings()
     return dropbox.Dropbox(
         oauth2_refresh_token=refresh_token,
-        app_key=APP_KEY,
-        app_secret=APP_SECRET,
+        app_key=app_key,
+        app_secret=app_secret,
     )
 
 
@@ -52,15 +59,29 @@ async def _get_token(db: AsyncSession) -> CloudToken | None:
     )).scalar_one_or_none()
 
 
+async def _get_folder_or_400(db: AsyncSession, folder_id: str) -> Folder | None:
+    if not folder_id.strip():
+        return None
+    try:
+        folder_uuid = uuid.UUID(folder_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="folder_id 형식이 올바르지 않습니다.")
+    folder = await db.get(Folder, folder_uuid)
+    if not folder:
+        raise HTTPException(status_code=400, detail="folder_id를 찾을 수 없습니다.")
+    return folder
+
+
 @router.get("/auth/dropbox/connect")
 async def dropbox_connect():
     # 사용자를 Dropbox OAuth 승인 페이지로 보낸다.
     _ensure_dropbox_configured()
+    app_key, _, redirect_uri, _ = _dropbox_settings()
     auth_url = (
         f"https://www.dropbox.com/oauth2/authorize"
-        f"?client_id={APP_KEY}"
+        f"?client_id={app_key}"
         f"&response_type=code"
-        f"&redirect_uri={REDIRECT_URI}"
+        f"&redirect_uri={redirect_uri}"
         f"&token_access_type=offline"
     )
     return RedirectResponse(auth_url)
@@ -70,8 +91,9 @@ async def dropbox_connect():
 async def dropbox_callback(code: str = "", error: str = "", db: AsyncSession = Depends(get_db)):
     # Dropbox가 돌려준 code를 access/refresh token으로 교환한다.
     _ensure_dropbox_configured()
+    app_key, app_secret, redirect_uri, frontend_url = _dropbox_settings()
     if error or not code:
-        return RedirectResponse(f"{FRONTEND_URL}?dropbox=error")
+        return RedirectResponse(f"{frontend_url}?dropbox=error")
 
     async with httpx.AsyncClient() as client:
         try:
@@ -80,17 +102,17 @@ async def dropbox_callback(code: str = "", error: str = "", db: AsyncSession = D
                 data={
                     "code": code,
                     "grant_type": "authorization_code",
-                    "client_id": APP_KEY,
-                    "client_secret": APP_SECRET,
-                    "redirect_uri": REDIRECT_URI,
+                    "client_id": app_key,
+                    "client_secret": app_secret,
+                    "redirect_uri": redirect_uri,
                 },
             )
             response.raise_for_status()
         except httpx.HTTPError:
-            return RedirectResponse(f"{FRONTEND_URL}?dropbox=error")
+            return RedirectResponse(f"{frontend_url}?dropbox=error")
 
     if response.status_code != 200:
-        return RedirectResponse(f"{FRONTEND_URL}?dropbox=error")
+        return RedirectResponse(f"{frontend_url}?dropbox=error")
 
     data = response.json()
     access_token = data.get("access_token", "")
@@ -127,18 +149,19 @@ async def dropbox_callback(code: str = "", error: str = "", db: AsyncSession = D
         ))
 
     await db.commit()
-    return RedirectResponse(f"{FRONTEND_URL}?dropbox=connected")
+    return RedirectResponse(f"{frontend_url}?dropbox=connected")
 
 
 @router.get("/auth/dropbox/status")
 async def dropbox_status(db: AsyncSession = Depends(get_db)):
     # 프론트가 버튼 상태를 결정할 수 있게 연결 여부를 반환한다.
+    app_key, app_secret, _, _ = _dropbox_settings()
     token = await _get_token(db)
     if not token:
-        return {"connected": False, "configured": bool(APP_KEY and APP_SECRET)}
+        return {"connected": False, "configured": bool(app_key and app_secret)}
     return {
         "connected": True,
-        "configured": bool(APP_KEY and APP_SECRET),
+        "configured": bool(app_key and app_secret),
         "account_name": token.account_name,
         "account_id": token.account_id,
     }
@@ -327,6 +350,7 @@ async def post_analyze_dropbox(
     analysis_language: str = Form("en"),
     prompt: str = Form(""),
     note: str = Form(""),
+    folder_id: str = Form(""),
     db: AsyncSession = Depends(get_db),
 ):
     # Dropbox 경로를 Video 레코드로 등록하고 백그라운드 분석 작업을 시작한다.
@@ -339,9 +363,11 @@ async def post_analyze_dropbox(
     if ext not in VIDEO_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"지원하지 않는 파일 형식입니다: {ext}")
 
+    folder = await _get_folder_or_400(db, folder_id)
     filename = Path(dropbox_path).name
     video = Video(
         filename=filename,
+        folder_id=folder.id if folder else None,
         filesize=0,
         status="uploading",
         language=language if transcribe else None,

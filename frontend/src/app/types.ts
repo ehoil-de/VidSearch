@@ -41,6 +41,7 @@ export interface VideoResult {
 
 export interface Video {
   id: string;          // server-side job ID
+  folderId?: string | null;
   filename: string;
   fileSize: number;
   status: AnalysisStatus;
@@ -48,4 +49,28 @@ export interface Video {
   error?: string;
   result?: VideoResult;
   search?: SearchMatch;
+}
+
+export interface Clip {
+  id: string;
+  video_id: string;
+  folder_id?: string | null;
+  start_time: number;
+  end_time: number;
+  transcript_text?: string | null;
+  title?: string | null;
+  description?: string | null;
+  keywords?: string[];
+  generation_source?: string | null;
+  generated_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface Folder {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  sort_order: number;
+  created_at?: string | null;
+  updated_at?: string | null;
 }

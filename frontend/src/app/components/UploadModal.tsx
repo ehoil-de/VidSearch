@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
+import type { Folder } from "../types";
 
 const LANGUAGES = [
   { code: "en", label: "영어 (English)" },
@@ -27,36 +28,42 @@ export interface UploadOptions {
   analysisLanguage: string;
   prompt: string;
   note: string;
+  folderId: string | null;
 }
 
 interface UploadModalProps {
   file: File | null;
-  dropboxPath?: string | null;
+  cloudPath?: string | null;
+  cloudLabel?: string | null;
+  folders: Folder[];
+  defaultFolderId?: string | null;
   onConfirm: (options: UploadOptions) => void;
   onCancel: () => void;
 }
 
-export function UploadModal({ file, dropboxPath, onConfirm, onCancel }: UploadModalProps) {
+export function UploadModal({ file, cloudPath, cloudLabel, folders, defaultFolderId, onConfirm, onCancel }: UploadModalProps) {
   const [transcribe, setTranscribe] = useState(true);
   const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav'>('mp3');
   const [language, setLanguage] = useState("en");
   const [analysisLanguage, setAnalysisLanguage] = useState("en");
   const [prompt, setPrompt] = useState("");
   const [note, setNote] = useState("");
+  const [folderId, setFolderId] = useState(defaultFolderId ?? "");
 
   const handleConfirm = () => {
-    onConfirm({ transcribe, audioFormat, language, analysisLanguage, prompt, note });
+    onConfirm({ transcribe, audioFormat, language, analysisLanguage, prompt, note, folderId: folderId || null });
     setTranscribe(true);
     setAudioFormat('mp3');
     setLanguage("en");
     setAnalysisLanguage("en");
     setPrompt("");
     setNote("");
+    setFolderId(defaultFolderId ?? "");
   };
 
-  const isOpen = !!file || !!dropboxPath;
-  const displayName = file?.name ?? (dropboxPath ? dropboxPath.split("/").pop() : null);
-  const title = dropboxPath ? "Dropbox 분석" : "영상 업로드";
+  const isOpen = !!file || !!cloudPath;
+  const displayName = file?.name ?? (cloudPath ? cloudPath.split("/").pop() : null);
+  const title = cloudPath ? `${cloudLabel ?? "클라우드"} 분석` : "영상 업로드";
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onCancel(); }}>
@@ -69,6 +76,20 @@ export function UploadModal({ file, dropboxPath, onConfirm, onCancel }: UploadMo
         </DialogHeader>
 
         <div className="space-y-5 py-2">
+          <div className="space-y-1.5">
+            <label className="text-sm font-medium">저장 위치</label>
+            <select
+              value={folderId}
+              onChange={(e) => setFolderId(e.target.value)}
+              className="w-full h-9 px-3 rounded-md border border-border bg-background text-sm focus:outline-none focus:ring-1 focus:ring-primary/50"
+            >
+              <option value="">Unfiled</option>
+              {folders.map(folder => (
+                <option key={folder.id} value={folder.id}>{folder.name}</option>
+              ))}
+            </select>
+          </div>
+
           {/* 전사 여부 */}
           <div className="flex items-center justify-between">
             <div>
@@ -169,7 +190,7 @@ export function UploadModal({ file, dropboxPath, onConfirm, onCancel }: UploadMo
             onClick={handleConfirm}
             className="px-4 py-2 text-sm rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
           >
-            {dropboxPath ? "분석 시작" : "업로드 시작"}
+            {cloudPath ? "분석 시작" : "업로드 시작"}
           </button>
         </div>
       </DialogContent>
