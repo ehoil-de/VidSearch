@@ -129,3 +129,69 @@ def analyze_clip_text(
         "description": result.get("description", ""),
         "keywords": result.get("keywords", []),
     }
+
+
+def analyze_clip_library(
+    clips: list[dict[str, Any]],
+    *,
+    model: str = "gpt-4.1-mini",
+    language: str = "ko",
+    user_title: str = "",
+    user_description: str = "",
+) -> dict[str, Any]:
+    if not clips:
+        raise ValueError("클립 라이브러리 항목이 비어 있습니다.")
+
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is not set.")
+
+    client = OpenAI(api_key=api_key)
+
+    system_prompt = (
+        f"# Output language\n"
+        f"All output text must be written in the language specified by '{language}'.\n\n"
+        "# Role\n"
+        "You create metadata for a video clip library made from selected transcript segments. "
+        "The clips may come from one source video or from multiple source videos.\n\n"
+        "# What to infer\n"
+        "- Do not summarize each clip independently.\n"
+        "- Infer the broader theme, argument, evidence, storyline, or editorial reason that connects the selected clips only when the selected clips and their surrounding context support it.\n"
+        "- Do not force a unifying theme. If the selected clips are weakly related or random, state that they appear to be loosely related excerpts.\n"
+        "- Ground title, description, selection_reason, and keywords primarily in the selected clips and surrounding context.\n"
+        "- Use source video summaries and source video keywords only to disambiguate context. Do not use them to invent a broad theme that is not supported by the selected clips.\n"
+        "- Avoid generic themes such as innovation, success, challenge, inspiration, leadership, or growth unless directly supported by the selected clip text or surrounding context.\n"
+        "- If clips come from multiple source videos, make the title and description broad enough only when there is clear evidence of a shared concept across the selected clips.\n"
+        "- If clips come from one source video, focus on the specific topic or section-level meaning.\n"
+        "- If the user provided a title, preserve that exact title in the output and use it as the intended grouping direction, but still do not invent unsupported claims.\n"
+        "- If the user provided a description, treat it as additional intent, but do not invent unsupported claims.\n\n"
+        "# Output format\n"
+        "Return only valid JSON with exactly these fields:\n"
+        "- title: short string, up to 50 characters\n"
+        "- description: 2-4 concise sentences explaining the clip library as a whole\n"
+        "- selection_reason: 1-3 concise sentences explaining why these clips belong together\n"
+        "- keywords: array of up to 8 short searchable keywords\n"
+    )
+
+    payload = {
+        "user_title": user_title,
+        "user_description": user_description,
+        "clips": clips,
+    }
+
+    response = client.chat.completions.create(
+        model=model,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ],
+    )
+
+    result = json.loads(response.choices[0].message.content)
+    return {
+        "title": result.get("title", ""),
+        "description": result.get("description", ""),
+        "selection_reason": result.get("selection_reason", ""),
+        "keywords": result.get("keywords", []),
+    }

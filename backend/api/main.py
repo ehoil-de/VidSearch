@@ -13,9 +13,9 @@ from sqlalchemy import Text, cast, or_, select
 from sqlalchemy.orm import selectinload
 
 from backend.worker.worker import analyze_video
-from backend.worker.services.analysis import analyze_clip_text
+from backend.worker.services.analysis import analyze_clip_library, analyze_clip_text
 from backend.db.database import get_db, AsyncSessionLocal
-from backend.db.models import Clip, Folder, Video, Segment, Summary
+from backend.db.models import Clip, ClipLibrary, ClipLibraryItem, Folder, Video, Segment, Summary
 from backend.api.dropbox import router as dropbox_router
 from backend.api.google_drive import router as google_drive_router
 
@@ -61,6 +61,32 @@ class ClipCollectionGenerate(BaseModel):
     description: str = ""
     use_ai: bool = False
     folder_id: str | None = None
+
+
+class ClipLibraryDraftItem(BaseModel):
+    video_id: str
+    start_time: float
+    end_time: float
+    transcript_text: str | None = None
+
+
+class ClipLibraryCreate(BaseModel):
+    title: str = ""
+    description: str = ""
+    use_ai: bool = False
+    folder_id: str | None = None
+    items: list[ClipLibraryDraftItem]
+
+
+class ClipLibraryUpdate(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    selection_reason: str | None = None
+    keywords: list[str] | None = None
+
+
+class ClipLibraryItemOrder(BaseModel):
+    item_ids: list[str]
 
 
 class FolderCreate(BaseModel):
@@ -127,6 +153,40 @@ def _serialize_clip(clip: Clip, video: Video | None = None) -> dict:
     return payload
 
 
+def _serialize_clip_library(library: ClipLibrary) -> dict:
+    items = sorted(library.items, key=lambda item: item.position)
+    return {
+        "id": str(library.id),
+        "folder_id": str(library.folder_id) if library.folder_id else None,
+        "title": library.title,
+        "description": library.description,
+        "selection_reason": library.selection_reason,
+        "keywords": library.keywords or [],
+        "generation_source": library.generation_source,
+        "created_at": library.created_at.isoformat() if library.created_at else None,
+        "updated_at": library.updated_at.isoformat() if library.updated_at else None,
+        "items": [
+            {
+                "id": str(item.id),
+                "library_id": str(item.library_id),
+                "video_id": str(item.video_id),
+                "position": item.position,
+                "start_time": item.start_time,
+                "end_time": item.end_time,
+                "transcript_text": item.transcript_text,
+                "video": {
+                    "filename": item.video.filename,
+                    "thumbnail_url": item.video.thumbnail_url,
+                    "source_cloud": item.video.source_cloud,
+                    "source_path": item.video.source_path,
+                    "folder_id": str(item.video.folder_id) if item.video.folder_id else None,
+                } if item.video else None,
+            }
+            for item in items
+        ],
+    }
+
+
 def _serialize_folder(folder: Folder) -> dict:
     return {
         "id": str(folder.id),
@@ -186,6 +246,48 @@ async def _collect_clip_transcript(
     return " ".join(segment.text.strip() for segment in segments if segment.text and segment.text.strip())
 
 
+async def _collect_clip_context(
+    db: AsyncSession,
+    video_id: uuid.UUID,
+    start_time: float,
+    end_time: float,
+    *,
+    window_segments: int = 2,
+) -> dict:
+    segments = (await db.execute(
+        select(Segment)
+        .where(Segment.video_id == video_id)
+        .order_by(Segment.index)
+    )).scalars().all()
+
+    matched_indexes = [
+        index
+        for index, segment in enumerate(segments)
+        if segment.start_time < end_time and segment.end_time > start_time
+    ]
+    if not matched_indexes:
+        return {"before": [], "selected": [], "after": []}
+
+    first = min(matched_indexes)
+    last = max(matched_indexes)
+    before = segments[max(0, first - window_segments):first]
+    selected = segments[first:last + 1]
+    after = segments[last + 1:last + 1 + window_segments]
+
+    def serialize(segment: Segment) -> dict:
+        return {
+            "start": segment.start_time,
+            "end": segment.end_time,
+            "text": segment.text,
+        }
+
+    return {
+        "before": [serialize(segment) for segment in before],
+        "selected": [serialize(segment) for segment in selected],
+        "after": [serialize(segment) for segment in after],
+    }
+
+
 async def _save_upload_file(upload: UploadFile, destination: Path) -> int:
     size = 0
     with destination.open("wb") as output:
@@ -203,12 +305,15 @@ def _cleanup_generated_files(video: Video) -> None:
     image_path = IMAGES_DIR / thumbnail_name
     image_path.unlink(missing_ok=True)
 
+    _cleanup_analysis_artifacts(stem)
+
+
+def _cleanup_analysis_artifacts(stem: str) -> None:
     (METADATA_DIR / f"{stem}.json").unlink(missing_ok=True)
 
-    audio_path = AUDIO_DIR / f"{stem}.mp3"
-    audio_path.unlink(missing_ok=True)
-    wav_path = AUDIO_DIR / f"{stem}.wav"
-    wav_path.unlink(missing_ok=True)
+    for audio_path in AUDIO_DIR.glob(f"{stem}.*"):
+        if audio_path.is_file():
+            audio_path.unlink(missing_ok=True)
 
     shutil.rmtree(AUDIO_DIR / stem, ignore_errors=True)
     shutil.rmtree(TRANSCRIPTS_DIR / "txt" / stem, ignore_errors=True)
@@ -369,6 +474,7 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
             await db.commit()
 
         finally:
+            _cleanup_analysis_artifacts(str(video_id))
             video_path.unlink(missing_ok=True)
 
 
@@ -510,6 +616,28 @@ async def get_videos(folder_id: str = "", db: AsyncSession = Depends(get_db)):
         )
 
     return output
+
+
+@app.get("/videos/{video_id}")
+async def get_video(video_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        vid_uuid = uuid.UUID(video_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
+
+    video = (await db.execute(
+        select(Video)
+        .where(Video.id == vid_uuid)
+        .options(selectinload(Video.segments), selectinload(Video.summary))
+    )).scalar_one_or_none()
+    if not video:
+        raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
+
+    return _serialize_video_list_item(
+        video,
+        video.summary,
+        sorted(video.segments, key=lambda seg: seg.index),
+    )
 
 
 @app.get("/search")
@@ -659,6 +787,258 @@ async def get_clips(folder_id: str = "", db: AsyncSession = Depends(get_db)):
     return [_serialize_clip(clip, clip.video) for clip in clips]
 
 
+@app.get("/clip-libraries")
+async def get_clip_libraries(folder_id: str = "", db: AsyncSession = Depends(get_db)):
+    folder_uuid = None if folder_id == "unfiled" else await _parse_optional_uuid(folder_id, "folder_id")
+    stmt = (
+        select(ClipLibrary)
+        .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
+        .order_by(ClipLibrary.created_at.desc())
+    )
+    if folder_id == "unfiled":
+        stmt = stmt.where(ClipLibrary.folder_id.is_(None))
+    elif folder_uuid is not None:
+        stmt = stmt.where(ClipLibrary.folder_id == folder_uuid)
+
+    libraries = (await db.execute(stmt)).scalars().all()
+    return [_serialize_clip_library(library) for library in libraries]
+
+
+@app.post("/clip-libraries")
+async def create_clip_library(payload: ClipLibraryCreate, db: AsyncSession = Depends(get_db)):
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="클립 라이브러리에 담을 구간을 선택하세요.")
+
+    folder = await _get_folder_or_400(db, payload.folder_id)
+    draft_items: list[tuple[Video, Summary | None, ClipLibraryDraftItem, str, dict]] = []
+    for draft in payload.items:
+        try:
+            vid_uuid = uuid.UUID(draft.video_id)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
+
+        if draft.start_time < 0 or draft.end_time <= draft.start_time:
+            raise HTTPException(status_code=400, detail="클립 시작/종료 시간이 올바르지 않습니다.")
+
+        video = (await db.execute(
+            select(Video)
+            .where(Video.id == vid_uuid)
+            .options(selectinload(Video.summary))
+        )).scalar_one_or_none()
+        if not video:
+            raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
+        if video.duration is not None and draft.end_time > video.duration + 0.5:
+            raise HTTPException(status_code=400, detail="클립 종료 시간이 영상 길이를 초과합니다.")
+
+        transcript_text = (draft.transcript_text or "").strip()
+        if not transcript_text:
+            transcript_text = await _collect_clip_transcript(db, vid_uuid, draft.start_time, draft.end_time)
+        context = await _collect_clip_context(db, vid_uuid, draft.start_time, draft.end_time)
+        draft_items.append((video, video.summary, draft, transcript_text, context))
+
+    transcript_text = "\n".join(
+        f"[{draft.start_time:.1f}-{draft.end_time:.1f}] {text}"
+        for _, _, draft, text, _ in draft_items
+        if text
+    )
+    if not transcript_text:
+        raise HTTPException(status_code=400, detail="생성에 사용할 클립 자막이 없습니다.")
+
+    title = payload.title.strip()
+    description = payload.description.strip()
+    selection_reason = ""
+    keywords: list[str] = []
+    generation_source = "manual"
+
+    if payload.use_ai:
+        ai_clips = [
+            {
+                "source_video": {
+                    "filename": video.filename,
+                    "summary": summary.summary if summary else "",
+                    "keywords": summary.keywords if summary else [],
+                    "mvk": summary.mvk if summary else [],
+                },
+                "clip": {
+                    "start_time": draft.start_time,
+                    "end_time": draft.end_time,
+                    "transcript": text,
+                },
+                "surrounding_context": context,
+            }
+            for video, summary, draft, text, context in draft_items
+        ]
+        try:
+            loop = asyncio.get_event_loop()
+            result = await loop.run_in_executor(
+                None,
+                lambda: analyze_clip_library(ai_clips, language="ko", user_title=title, user_description=description),
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"클립 AI 분석에 실패했습니다: {exc}")
+
+        title = title or (result.get("title") or "").strip()
+        description = (result.get("description") or "").strip() or description
+        selection_reason = (result.get("selection_reason") or "").strip()
+        keywords = result.get("keywords") or []
+        generation_source = "ai"
+    elif not title and not description:
+        raise HTTPException(status_code=400, detail="제목이나 설명을 입력하거나 AI 분석을 사용하세요.")
+
+    if not title:
+        title = description[:40] if description else "클립 라이브러리"
+
+    library = ClipLibrary(
+        folder_id=folder.id if folder else None,
+        title=title,
+        description=description,
+        selection_reason=selection_reason,
+        keywords=keywords,
+        generation_source=generation_source,
+    )
+    db.add(library)
+    await db.flush()
+
+    for index, (video, _, draft, text, _) in enumerate(draft_items):
+        db.add(ClipLibraryItem(
+            library_id=library.id,
+            video_id=video.id,
+            position=index,
+            start_time=draft.start_time,
+            end_time=draft.end_time,
+            transcript_text=text,
+        ))
+
+    await db.commit()
+    library = (await db.execute(
+        select(ClipLibrary)
+        .where(ClipLibrary.id == library.id)
+        .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
+    )).scalar_one()
+    return _serialize_clip_library(library)
+
+
+@app.delete("/clip-libraries/{library_id}")
+async def delete_clip_library(library_id: str, db: AsyncSession = Depends(get_db)):
+    library_uuid = await _parse_optional_uuid(library_id, "library_id")
+    library = await db.get(ClipLibrary, library_uuid) if library_uuid else None
+    if not library:
+        raise HTTPException(status_code=404, detail="library_id를 찾을 수 없습니다.")
+
+    await db.delete(library)
+    await db.commit()
+    return {"detail": "삭제되었습니다."}
+
+
+@app.patch("/clip-libraries/{library_id}")
+async def update_clip_library(library_id: str, payload: ClipLibraryUpdate, db: AsyncSession = Depends(get_db)):
+    library_uuid = await _parse_optional_uuid(library_id, "library_id")
+    library = (await db.execute(
+        select(ClipLibrary)
+        .where(ClipLibrary.id == library_uuid)
+        .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
+    )).scalar_one_or_none() if library_uuid else None
+    if not library:
+        raise HTTPException(status_code=404, detail="library_id를 찾을 수 없습니다.")
+
+    if payload.title is not None:
+        title = payload.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="클립 라이브러리 제목을 입력하세요.")
+        library.title = title
+    if payload.description is not None:
+        library.description = payload.description.strip()
+    if payload.selection_reason is not None:
+        library.selection_reason = payload.selection_reason.strip()
+    if payload.keywords is not None:
+        library.keywords = [keyword.strip() for keyword in payload.keywords if keyword.strip()]
+    library.updated_at = datetime.utcnow()
+
+    await db.commit()
+    await db.refresh(library)
+    return _serialize_clip_library(library)
+
+
+@app.delete("/clip-libraries/{library_id}/items/{item_id}")
+async def delete_clip_library_item(library_id: str, item_id: str, db: AsyncSession = Depends(get_db)):
+    library_uuid = await _parse_optional_uuid(library_id, "library_id")
+    item_uuid = await _parse_optional_uuid(item_id, "item_id")
+    library = (await db.execute(
+        select(ClipLibrary)
+        .where(ClipLibrary.id == library_uuid)
+        .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
+    )).scalar_one_or_none() if library_uuid else None
+    if not library:
+        raise HTTPException(status_code=404, detail="library_id를 찾을 수 없습니다.")
+
+    item = next((library_item for library_item in library.items if library_item.id == item_uuid), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="item_id를 찾을 수 없습니다.")
+    if len(library.items) <= 1:
+        raise HTTPException(status_code=400, detail="클립 라이브러리에는 최소 1개의 클립이 필요합니다.")
+
+    await db.delete(item)
+    await db.flush()
+    remaining_items = [library_item for library_item in sorted(library.items, key=lambda value: value.position) if library_item.id != item_uuid]
+    for index, library_item in enumerate(remaining_items):
+        library_item.position = index
+    library.updated_at = datetime.utcnow()
+
+    await db.commit()
+    library = (await db.execute(
+        select(ClipLibrary)
+        .where(ClipLibrary.id == library_uuid)
+        .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
+    )).scalar_one()
+    return _serialize_clip_library(library)
+
+
+@app.patch("/clip-libraries/{library_id}/items/order")
+async def reorder_clip_library_items(library_id: str, payload: ClipLibraryItemOrder, db: AsyncSession = Depends(get_db)):
+    library_uuid = await _parse_optional_uuid(library_id, "library_id")
+    library = (await db.execute(
+        select(ClipLibrary)
+        .where(ClipLibrary.id == library_uuid)
+        .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
+    )).scalar_one_or_none() if library_uuid else None
+    if not library:
+        raise HTTPException(status_code=404, detail="library_id를 찾을 수 없습니다.")
+
+    try:
+        item_ids = [uuid.UUID(item_id) for item_id in payload.item_ids]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="item_ids 형식이 올바르지 않습니다.")
+
+    current_ids = {item.id for item in library.items}
+    if set(item_ids) != current_ids:
+        raise HTTPException(status_code=400, detail="item_ids가 현재 클립 목록과 일치하지 않습니다.")
+
+    items_by_id = {item.id: item for item in library.items}
+    for index, item_id in enumerate(item_ids):
+        items_by_id[item_id].position = index
+    library.updated_at = datetime.utcnow()
+
+    await db.commit()
+    await db.refresh(library)
+    return _serialize_clip_library(library)
+
+
+@app.patch("/clip-libraries/{library_id}/folder")
+async def move_clip_library_to_folder(library_id: str, payload: FolderMove, db: AsyncSession = Depends(get_db)):
+    library_uuid = await _parse_optional_uuid(library_id, "library_id")
+    library = await db.get(ClipLibrary, library_uuid) if library_uuid else None
+    if not library:
+        raise HTTPException(status_code=404, detail="library_id를 찾을 수 없습니다.")
+
+    folder = await _get_folder_or_400(db, payload.folder_id)
+    library.folder_id = folder.id if folder else None
+    await db.commit()
+    await db.refresh(library)
+    return {"library_id": str(library.id), "folder_id": str(library.folder_id) if library.folder_id else None}
+
+
 @app.post("/clips")
 async def create_clip(payload: ClipCreate, db: AsyncSession = Depends(get_db)):
     try:
@@ -790,11 +1170,12 @@ async def generate_clip_collection_library_item(
     if not transcript_text:
         raise HTTPException(status_code=400, detail="생성에 사용할 클립 자막이 없습니다.")
 
-    description = payload.description.strip()
-    target_clip = clips[0]
     folder = await _get_folder_or_400(db, payload.folder_id)
-    if folder:
-        target_clip.folder_id = folder.id
+    description = payload.description.strip()
+    title = ""
+    keywords: list[str] = []
+    generation_source = "manual"
+
     if payload.use_ai:
         try:
             loop = asyncio.get_event_loop()
@@ -804,20 +1185,34 @@ async def generate_clip_collection_library_item(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"클립 AI 분석에 실패했습니다: {exc}")
 
-        target_clip.title = (result.get("title") or "").strip() or target_clip.title
-        target_clip.description = (result.get("description") or "").strip() or description
-        target_clip.keywords = result.get("keywords") or []
-        target_clip.generation_source = "ai"
+        title = (result.get("title") or "").strip()
+        description = (result.get("description") or "").strip() or description
+        keywords = result.get("keywords") or []
+        generation_source = "ai"
     else:
         if not description:
             raise HTTPException(status_code=400, detail="설명을 입력하거나 AI 분석을 사용하세요.")
-        target_clip.title = description[:40]
-        target_clip.description = description
-        target_clip.keywords = []
-        target_clip.generation_source = "manual"
+        title = description[:40]
 
-    target_clip.generated_at = datetime.utcnow()
+    library_clip = Clip(
+        video_id=vid_uuid,
+        folder_id=folder.id if folder else (clips[0].folder_id or video.folder_id),
+        start_time=min(clip.start_time for clip in clips),
+        end_time=max(clip.end_time for clip in clips),
+        transcript_text=transcript_text,
+        title=title or description[:40],
+        description=description,
+        keywords=keywords,
+        generation_source=generation_source,
+        generated_at=datetime.utcnow(),
+    )
+
+    for clip in clips:
+        await db.delete(clip)
+
+    db.add(library_clip)
     await db.commit()
+    await db.refresh(library_clip)
 
     refreshed_clips = (await db.execute(
         select(Clip)
@@ -825,7 +1220,7 @@ async def generate_clip_collection_library_item(
         .order_by(Clip.start_time, Clip.created_at)
     )).scalars().all()
     return {
-        "library": _serialize_clip(target_clip),
+        "library": _serialize_clip(library_clip),
         "clips": [_serialize_clip(clip) for clip in refreshed_clips],
     }
 

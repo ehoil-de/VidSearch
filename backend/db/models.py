@@ -39,6 +39,7 @@ class Video(Base):
     segments: Mapped[list["Segment"]] = relationship("Segment", back_populates="video", cascade="all, delete-orphan")
     summary: Mapped["Summary | None"] = relationship("Summary", back_populates="video", cascade="all, delete-orphan", uselist=False)
     clips: Mapped[list["Clip"]] = relationship("Clip", back_populates="video", cascade="all, delete-orphan")
+    clip_library_items: Mapped[list["ClipLibraryItem"]] = relationship("ClipLibraryItem", back_populates="video", cascade="all, delete-orphan")
     folder: Mapped["Folder | None"] = relationship("Folder", back_populates="videos")
 
 
@@ -62,6 +63,7 @@ class Folder(Base):
     )
     videos: Mapped[list["Video"]] = relationship("Video", back_populates="folder")
     clips: Mapped[list["Clip"]] = relationship("Clip", back_populates="folder")
+    clip_libraries: Mapped[list["ClipLibrary"]] = relationship("ClipLibrary", back_populates="folder")
 
 
 class Segment(Base):
@@ -112,6 +114,46 @@ class Clip(Base):
 
     video: Mapped["Video"] = relationship("Video", back_populates="clips")
     folder: Mapped["Folder | None"] = relationship("Folder", back_populates="clips")
+
+
+class ClipLibrary(Base):
+    # 여러 영상 구간을 하나의 재사용 가능한 클립 묶음으로 저장한다.
+    __tablename__ = "clip_libraries"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("folders.id", ondelete="SET NULL"), nullable=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    selection_reason: Mapped[str | None] = mapped_column(Text)
+    keywords: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    generation_source: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow, server_default=func.now())
+
+    folder: Mapped["Folder | None"] = relationship("Folder", back_populates="clip_libraries")
+    items: Mapped[list["ClipLibraryItem"]] = relationship(
+        "ClipLibraryItem",
+        back_populates="library",
+        cascade="all, delete-orphan",
+        order_by="ClipLibraryItem.position",
+    )
+
+
+class ClipLibraryItem(Base):
+    # 클립 라이브러리를 구성하는 원본 영상 구간이다.
+    __tablename__ = "clip_library_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    library_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("clip_libraries.id", ondelete="CASCADE"), nullable=False)
+    video_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    start_time: Mapped[float] = mapped_column(Float, nullable=False)
+    end_time: Mapped[float] = mapped_column(Float, nullable=False)
+    transcript_text: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
+
+    library: Mapped["ClipLibrary"] = relationship("ClipLibrary", back_populates="items")
+    video: Mapped["Video"] = relationship("Video", back_populates="clip_library_items")
 
 
 class CloudToken(Base):

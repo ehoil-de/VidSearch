@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 import uuid
 from pathlib import Path
 
@@ -18,6 +19,9 @@ from backend.worker.worker import analyze_video
 
 UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
+METADATA_DIR = Path(__file__).parent.parent / "uploads" / "metadata"
+AUDIO_DIR = Path(__file__).parent.parent / "uploads" / "audio"
+TRANSCRIPTS_DIR = Path(__file__).parent.parent / "uploads" / "transcripts"
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 
 router = APIRouter()
@@ -70,6 +74,16 @@ async def _get_folder_or_400(db: AsyncSession, folder_id: str) -> Folder | None:
     if not folder:
         raise HTTPException(status_code=400, detail="folder_id를 찾을 수 없습니다.")
     return folder
+
+
+def _cleanup_analysis_artifacts(stem: str) -> None:
+    (METADATA_DIR / f"{stem}.json").unlink(missing_ok=True)
+    for audio_path in AUDIO_DIR.glob(f"{stem}.*"):
+        if audio_path.is_file():
+            audio_path.unlink(missing_ok=True)
+    shutil.rmtree(AUDIO_DIR / stem, ignore_errors=True)
+    shutil.rmtree(TRANSCRIPTS_DIR / "txt" / stem, ignore_errors=True)
+    shutil.rmtree(TRANSCRIPTS_DIR / "segments" / stem, ignore_errors=True)
 
 
 @router.get("/auth/dropbox/connect")
@@ -336,6 +350,7 @@ async def _run_analyze_dropbox(
 
         finally:
             # 분석이 끝나면 임시 다운로드 파일은 항상 정리한다.
+            _cleanup_analysis_artifacts(str(video_id))
             if video_path:
                 video_path.unlink(missing_ok=True)
 

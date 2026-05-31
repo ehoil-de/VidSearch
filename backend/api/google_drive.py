@@ -1,4 +1,5 @@
 import os
+import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,9 @@ from backend.worker.worker import analyze_video
 
 UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
+METADATA_DIR = Path(__file__).parent.parent / "uploads" / "metadata"
+AUDIO_DIR = Path(__file__).parent.parent / "uploads" / "audio"
+TRANSCRIPTS_DIR = Path(__file__).parent.parent / "uploads" / "transcripts"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 AUTH_BASE = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -60,6 +64,16 @@ async def _get_folder_or_400(db: AsyncSession, folder_id: str) -> Folder | None:
     if not folder:
         raise HTTPException(status_code=400, detail="folder_id를 찾을 수 없습니다.")
     return folder
+
+
+def _cleanup_analysis_artifacts(stem: str) -> None:
+    (METADATA_DIR / f"{stem}.json").unlink(missing_ok=True)
+    for audio_path in AUDIO_DIR.glob(f"{stem}.*"):
+        if audio_path.is_file():
+            audio_path.unlink(missing_ok=True)
+    shutil.rmtree(AUDIO_DIR / stem, ignore_errors=True)
+    shutil.rmtree(TRANSCRIPTS_DIR / "txt" / stem, ignore_errors=True)
+    shutil.rmtree(TRANSCRIPTS_DIR / "segments" / stem, ignore_errors=True)
 
 
 async def _request_refreshed_access_token(refresh_token: str | None) -> str:
@@ -412,6 +426,7 @@ async def _run_analyze_google_drive(
                     video.error = str(exc)
                     await err_db.commit()
         finally:
+            _cleanup_analysis_artifacts(str(video_id))
             if video_path:
                 video_path.unlink(missing_ok=True)
 
