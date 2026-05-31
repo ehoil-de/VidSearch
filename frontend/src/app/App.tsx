@@ -4,7 +4,8 @@ import type { UploadOptions } from "./components/UploadModal";
 import { AnalysisSidebar } from "./components/AnalysisSidebar";
 import { VideoDetailModal } from "./components/VideoDetailModal";
 import { VideoLibrary } from "./components/VideoLibrary";
-import type { Video, AnalysisStatus, Segment, Folder } from "./types";
+import { ClipDraftTray } from "./components/ClipDraftTray";
+import type { Video, AnalysisStatus, Segment, Folder, ClipDraft, ClipLibrary, ClipLibraryItem, ClipRange } from "./types";
 import { Logo } from "./components/Logo";
 import { Input } from "./components/ui/input";
 import { Pencil, Plus, Search, Trash2 } from "lucide-react";
@@ -30,9 +31,12 @@ const STATUS_PROGRESS: Record<string, number> = {
 export default function App() {
   // 전체 라이브러리 상태와 검색 결과를 분리해 관리한다.
   const [videos, setVideos] = useState<Video[]>([]);
+  const [clipLibraries, setClipLibraries] = useState<ClipLibrary[]>([]);
+  const [clipDrafts, setClipDrafts] = useState<ClipDraft[]>([]);
   const [searchResults, setSearchResults] = useState<Video[] | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [selectedVideo, setSelectedVideo] = useState<Video | null>(null);
+  const [focusedClipRange, setFocusedClipRange] = useState<ClipRange | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [folders, setFolders] = useState<Folder[]>([]);
@@ -69,6 +73,14 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const loadClipLibraries = useCallback(() => {
+    const params = selectedFolderId === "all" ? "" : `?folder_id=${encodeURIComponent(selectedFolderId)}`;
+    fetch(`${API_BASE}/clip-libraries${params}`)
+      .then(res => res.json())
+      .then((data: ClipLibrary[]) => setClipLibraries(data))
+      .catch(() => {});
+  }, [selectedFolderId]);
+
   useEffect(() => {
     loadVideos();
   }, [loadVideos]);
@@ -76,6 +88,10 @@ export default function App() {
   useEffect(() => {
     loadFolders();
   }, [loadFolders]);
+
+  useEffect(() => {
+    loadClipLibraries();
+  }, [loadClipLibraries]);
 
   // Dropbox 버튼 상태와 계정명을 그리기 위한 상태 조회다.
   const fetchDropboxStatus = useCallback(() => {
@@ -402,15 +418,16 @@ export default function App() {
   }, []);
 
   const handleFolderDelete = useCallback(async (folder: Folder) => {
-    if (!window.confirm(`"${folder.name}" 폴더를 삭제할까요? 영상과 클립은 Unfiled로 이동합니다.`)) return;
+    if (!window.confirm(`"${folder.name}" 폴더를 삭제할까요? 영상과 클립 묶음은 Unfiled로 이동합니다.`)) return;
     const res = await fetch(`${API_BASE}/folders/${folder.id}`, { method: "DELETE" });
     if (!res.ok) return;
-    setFolders(prev => prev.filter(item => item.id !== folder.id));
+      setFolders(prev => prev.filter(item => item.id !== folder.id));
     if (selectedFolderId === folder.id) {
       setSelectedFolderId("all");
     }
     loadVideos();
-  }, [loadVideos, selectedFolderId]);
+    loadClipLibraries();
+  }, [loadClipLibraries, loadVideos, selectedFolderId]);
 
   const handleVideoMove = useCallback(async (video: Video, folderId: string | null) => {
     const res = await fetch(`${API_BASE}/videos/${video.id}/folder`, {
@@ -426,18 +443,124 @@ export default function App() {
     }
   }, [loadVideos, selectedFolderId]);
 
+  const handleClipLibraryMove = useCallback(async (library: ClipLibrary, folderId: string | null) => {
+    const res = await fetch(`${API_BASE}/clip-libraries/${library.id}/folder`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder_id: folderId }),
+    });
+    if (!res.ok) return;
+    setClipLibraries(prev => prev.map(item => item.id === library.id ? { ...item, folder_id: folderId } : item));
+    if (selectedFolderId !== "all") {
+      loadClipLibraries();
+    }
+  }, [loadClipLibraries, selectedFolderId]);
+
+  const handleClipLibraryDelete = useCallback(async (library: ClipLibrary) => {
+    const res = await fetch(`${API_BASE}/clip-libraries/${library.id}`, { method: "DELETE" });
+    if (!res.ok) return;
+    setClipLibraries(prev => prev.filter(item => item.id !== library.id));
+  }, []);
+
+  const handleClipLibraryUpdated = useCallback((library: ClipLibrary) => {
+    setClipLibraries(prev => prev.map(item => item.id === library.id ? library : item));
+  }, []);
+
+  const handleClipDraftAdd = useCallback((draft: ClipDraft) => {
+    setClipDrafts(prev => {
+      if (prev.some(item => item.id === draft.id)) return prev;
+      return [...prev, draft];
+    });
+  }, []);
+
+  const handleClipDraftRemove = useCallback((draftId: string) => {
+    setClipDrafts(prev => prev.filter(item => item.id !== draftId));
+  }, []);
+
+  const handleClipLibraryCreate = useCallback(async (payload: { title: string; description: string; folderId: string | null; useAi: boolean }) => {
+    const res = await fetch(`${API_BASE}/clip-libraries`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: payload.title,
+        description: payload.description,
+        folder_id: payload.folderId,
+        use_ai: payload.useAi,
+        items: clipDrafts.map(draft => ({
+          video_id: draft.videoId,
+          start_time: draft.startTime,
+          end_time: draft.endTime,
+          transcript_text: draft.transcriptText,
+        })),
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.detail ?? "클립 라이브러리 생성에 실패했습니다.");
+    }
+    const library: ClipLibrary = await res.json();
+    setClipLibraries(prev => [library, ...prev]);
+    setClipDrafts([]);
+    loadClipLibraries();
+  }, [clipDrafts, loadClipLibraries]);
+
   const handleVideoClick = useCallback((video: Video) => {
     if (video.status === 'completed' || video.status === 'done') {
       setSelectedVideo(video);
+      setFocusedClipRange(null);
       setIsDetailOpen(true);
     }
   }, []);
+
+  const handleClipLibraryItemOpen = useCallback(async (item: ClipLibraryItem) => {
+    const existingVideo = [...videos, ...(searchResults ?? [])].find(video => video.id === item.video_id);
+    const clipRange = { startTime: item.start_time, endTime: item.end_time };
+
+    if (existingVideo) {
+      setSelectedVideo(existingVideo);
+      setFocusedClipRange(clipRange);
+      setIsDetailOpen(true);
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/videos/${item.video_id}`);
+      if (!res.ok) return;
+      const data: {video_id: string; folder_id?: string | null; filename: string; file_size: number; status: string; result: Video['result']} = await res.json();
+      setSelectedVideo({
+        id: data.video_id,
+        folderId: data.folder_id ?? null,
+        filename: data.filename,
+        fileSize: data.file_size,
+        status: 'done',
+        progress: 100,
+        result: data.result,
+      });
+      setFocusedClipRange(clipRange);
+      setIsDetailOpen(true);
+    } catch {
+      // 상세 전환 실패는 현재 화면을 유지한다.
+    }
+  }, [searchResults, videos]);
 
   const isUploading = videos.some(v =>
     ['uploading', 'extracting', 'transcribing'].includes(v.status)
   );
   // 검색어가 있으면 검색 결과를, 없으면 전체 라이브러리를 메인 뷰에 사용한다.
   const libraryVideos = searchQuery.trim() ? (searchResults ?? []) : videos;
+  const visibleClipLibraries = clipLibraries.filter(library => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return true;
+    return [
+      library.title,
+      library.description,
+      ...(library.keywords ?? []),
+      ...library.items.flatMap(item => [
+        item.transcript_text,
+        item.video?.filename,
+      ]),
+    ].some(value => (value ?? "").toLowerCase().includes(query));
+  });
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -552,10 +675,16 @@ export default function App() {
           >
             <VideoLibrary
               videos={libraryVideos}
+              clipLibraries={visibleClipLibraries}
               folders={folders}
               onVideoClick={handleVideoClick}
               onVideoDelete={handleVideoDelete}
               onVideoMove={handleVideoMove}
+              onClipLibraryMove={handleClipLibraryMove}
+              onClipLibraryDelete={handleClipLibraryDelete}
+              onClipLibraryUpdated={handleClipLibraryUpdated}
+              onClipDraftAdd={handleClipDraftAdd}
+              onClipLibraryItemOpen={handleClipLibraryItemOpen}
               searchQuery={searchQuery}
             />
             {searchError && (
@@ -569,12 +698,23 @@ export default function App() {
 
       <VideoDetailModal
         video={selectedVideo}
-        folders={folders}
+        focusedClipRange={focusedClipRange}
         open={isDetailOpen}
+        onClipDraftAdd={handleClipDraftAdd}
         onClose={() => {
           setIsDetailOpen(false);
           setSelectedVideo(null);
+          setFocusedClipRange(null);
+          loadClipLibraries();
         }}
+      />
+      <ClipDraftTray
+        drafts={clipDrafts}
+        folders={folders}
+        selectedFolderId={selectedFolderId}
+        onRemove={handleClipDraftRemove}
+        onClear={() => setClipDrafts([])}
+        onCreate={handleClipLibraryCreate}
       />
     </div>
   );
