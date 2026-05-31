@@ -10,7 +10,7 @@
 ### 1. 메타데이터 추출
 
 `ffprobe`로 비디오의 포맷/스트림 정보를 JSON으로 읽는다.  
-재생 시간, 코덱, 해상도, FPS, 오디오 유무 등을 정규화해 반환하고 `backend/uploads/metadata/<id>.json`에 저장한다.
+재생 시간, 코덱, 해상도, FPS, 오디오 유무 등을 정규화해 반환한다. API 분석 흐름에서는 DB 저장 후 메타데이터 JSON 파일을 정리한다.
 
 ### 2. 썸네일 추출
 
@@ -37,7 +37,7 @@
 - 각 청크 끝에 **30초 overlap**을 추가해 경계 품질 보완
 - 마지막 청크는 overlap 없이 원본 끝까지 포함
 
-청크 파일은 `backend/uploads/audio/<id>/` 하위에 `<id>_chunk00.mp3` 형태로 저장된다.
+청크 파일은 분석 중 `backend/uploads/audio/<id>/` 하위에 `<id>_chunk00.mp3` 형태로 생성되고, API 분석 완료 후 정리된다.
 
 ### 5. 병렬 전사
 
@@ -49,8 +49,8 @@ overlap 구간 병합:
 2. 해당 지점(cutoff)까지만 이전 청크 결과를 채택한다.
 3. 현재 청크는 cutoff 이후부터 채택한다.
 
-결과는 `backend/uploads/transcripts/txt/<id>/merged.txt`와 `backend/uploads/transcripts/segments/<id>/merged.segments.json`에 저장된다.  
-청크가 여러 개인 경우 `chunk_00.txt`, `chunk_00.segments.json` 형태로 청크별 파일도 함께 저장된다.
+Worker는 병합된 전사 텍스트와 세그먼트 JSON을 생성하고, API 서버는 이를 `videos.full_text`와 `segments` 테이블에 저장한다.
+CLI 직접 실행 시에는 `backend/uploads/transcripts/` 아래 파일이 남을 수 있지만, API 분석 흐름에서는 DB 저장 후 전사 파일을 정리한다.
 
 ### 6. LLM 분석
 
@@ -72,7 +72,8 @@ overlap 구간 병합:
 | `videos` | 메타데이터, 상태, full_text, thumbnail_url |
 | `segments` | 구간별 타임스탬프와 텍스트 |
 | `summaries` | summary, keywords, mvk |
-| `clips` | 사용자가 저장한 타임스탬프 구간, 구간 전사 텍스트, 클립 라이브러리 메타데이터 |
+| `clip_libraries` | 여러 선택 구간을 묶은 클립 라이브러리 제목, 설명, 선정 이유, 키워드 |
+| `clip_library_items` | 클립 라이브러리에 포함된 원본 영상 구간, 순서, 구간 전사 텍스트 |
 | `cloud_tokens` | Dropbox/Google Drive OAuth 토큰 및 계정 정보 |
 
 ### 8. DB 기반 검색
@@ -101,15 +102,15 @@ overlap 구간 병합:
 - Google Drive 파일 ID (`/google-drive/analyze` 경유)
 
 파일 출력:
-- `backend/uploads/metadata/<id>.json`: 비디오 메타데이터
-- `backend/uploads/audio/<id>.mp3` or `.wav`: 추출된 오디오
-- `backend/uploads/audio/<id>/`: 청크 오디오 파일 (긴 영상)
-- `backend/uploads/images/<id>.jpg`: 썸네일 이미지
-- `backend/uploads/transcripts/txt/<id>/merged.txt`: 전사 텍스트
-- `backend/uploads/transcripts/segments/<id>/merged.segments.json`: 구간별 타임스탬프
+- `backend/uploads/images/<id>.jpg`: 썸네일 이미지. 서비스에서 유지되며 `/images/<id>.jpg`로 서빙된다.
+- `backend/uploads/metadata/<id>.json`: 분석 중 생성되는 비디오 메타데이터 파일. API 분석 완료 후 정리된다.
+- `backend/uploads/audio/<id>.mp3` or `.wav`: 분석 중 생성되는 추출 오디오. API 분석 완료 후 정리된다.
+- `backend/uploads/audio/<id>/`: 긴 영상 분석 중 생성되는 청크 오디오 파일. API 분석 완료 후 정리된다.
+- `backend/uploads/transcripts/txt/<id>/merged.txt`: 분석 중 생성되는 전사 텍스트. API 분석 완료 후 정리된다.
+- `backend/uploads/transcripts/segments/<id>/merged.segments.json`: 분석 중 생성되는 구간별 타임스탬프. API 분석 완료 후 정리된다.
 
 DB 출력:
-- `videos`, `segments`, `summaries`, `clips`, `cloud_tokens` 테이블
+- `videos`, `segments`, `summaries`, `folders`, `clip_libraries`, `clip_library_items`, `cloud_tokens` 테이블
 
 ---
 

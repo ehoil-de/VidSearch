@@ -5,7 +5,7 @@
 - 현재 시스템은 FastAPI 기반 업로드 API와 worker 파이프라인이 연결된 구조다.
 - 로컬 업로드, Dropbox 경로 선택, Google Drive 파일 선택이 모두 같은 분석 파이프라인으로 연결된다.
 - 영상 업로드/Dropbox 선택/Google Drive 선택 → 썸네일/오디오 추출 → 청크 분할 → 병렬 Whisper 전사 → GPT LLM 분석 → PostgreSQL 저장까지 end-to-end로 동작한다.
-- 백엔드 검색 API, Dropbox/Google Drive 연동, VidSearch 내부 폴더, 클립 저장/클립 라이브러리 메타데이터 생성까지 구현됐다.
+- 백엔드 검색 API, Dropbox/Google Drive 연동, VidSearch 내부 폴더, 클립 선택 트레이, 클립 라이브러리 생성/편집까지 구현됐다.
 
 ## 현재 상태
 
@@ -52,7 +52,7 @@
 3. Worker가 메타데이터, 썸네일, 오디오를 추출한다.
 4. Worker가 전사, 요약, 키워드를 생성한다.
 5. 시스템이 구조화된 결과를 데이터베이스에 저장한다.
-6. Frontend가 이를 검색, 타임스탬프 탐색, 클립 저장, 클립 라이브러리 메타데이터 생성에 사용한다.
+6. Frontend가 이를 검색, 타임스탬프 탐색, 클립 선택, 클립 라이브러리 생성/편집에 사용한다.
 
 ## 데이터베이스 설계
 
@@ -99,7 +99,7 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 | updated_at | TIMESTAMP | 수정 시각 |
 
 - Dropbox/Google Drive의 실제 폴더가 아니라 VidSearch 내부 가상 폴더다.
-- 폴더 삭제 시 영상/클립은 삭제하지 않고 `folder_id = NULL`로 이동한다.
+- 폴더 삭제 시 영상/클립 라이브러리는 삭제하지 않고 `folder_id = NULL`로 이동한다.
 
 **segments** (videos 1:N, ON DELETE CASCADE)
 
@@ -127,25 +127,45 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 | mvk | TEXT[] | 가장 중요한 키워드 3개 (Most Valuable Keywords) |
 | created_at | TIMESTAMP | 생성 시각 |
 
-**clips** (videos 1:N, ON DELETE CASCADE)
+**clip_libraries** (folders 1:N, ON DELETE SET NULL)
 
 | 컬럼 | 타입 | 설명 |
 |------|------|------|
 | id | UUID PK | 고유 식별자 |
-| video_id | UUID FK | videos.id 참조 |
 | folder_id | UUID FK nullable | VidSearch 내부 폴더 참조 |
-| start_time | FLOAT | 클립 시작 시각 (초) |
-| end_time | FLOAT | 클립 종료 시각 (초) |
-| transcript_text | TEXT | 클립 구간에 포함된 전사 텍스트 |
-| title | TEXT | 클립 라이브러리 표시 제목 |
-| description | TEXT | 사용자 입력 또는 AI 생성 설명 |
+| title | TEXT | 클립 라이브러리 제목 |
+| description | TEXT nullable | 사용자 입력 또는 AI 생성 설명 |
+| selection_reason | TEXT nullable | AI가 생성한 클립 선정 이유 |
 | keywords | TEXT[] | 클립 라이브러리 키워드 |
 | generation_source | TEXT | `manual` 또는 `ai` |
-| generated_at | TIMESTAMP | 라이브러리 메타데이터 생성 시각 |
+| created_at | TIMESTAMP | 생성 시각 |
+| updated_at | TIMESTAMP | 수정 시각 |
+
+- 클립 라이브러리는 여러 영상 구간을 하나의 묶음으로 관리하는 상위 엔터티다.
+- 제목, 설명, 선정 이유, 키워드는 상세 화면에서 수정할 수 있다.
+- 폴더 이동은 `PATCH /clip-libraries/{library_id}/folder`로 처리한다.
+
+**clip_library_items** (clip_libraries 1:N, videos 1:N)
+
+| 컬럼 | 타입 | 설명 |
+|------|------|------|
+| id | UUID PK | 고유 식별자 |
+| library_id | UUID FK | clip_libraries.id 참조 |
+| video_id | UUID FK | 원본 videos.id 참조 |
+| position | INT | 라이브러리 내부 순서 |
+| start_time | FLOAT | 원본 영상 기준 클립 시작 시각 |
+| end_time | FLOAT | 원본 영상 기준 클립 종료 시각 |
+| transcript_text | TEXT nullable | 선택 구간의 전사 텍스트 |
 | created_at | TIMESTAMP | 생성 시각 |
 
 - 실제 파일을 저장하지 않고 원본 영상의 타임스탬프 구간만 참조
-- `POST /clips/generate`는 한 영상에 저장된 클립 묶음을 기반으로 첫 번째 클립에 라이브러리 메타데이터를 저장한다.
+- 검색 결과와 영상 상세 전사 결과에서 선택한 구간을 모아 `POST /clip-libraries`로 생성한다.
+- 클립 라이브러리 항목은 삭제와 순서 변경을 지원한다.
+
+**clips** (legacy)
+
+- 기존 저장 클립 실험용 테이블과 API는 아직 코드에 남아 있지만, 현재 프론트엔드의 주 사용 흐름은 `clip_libraries`와 `clip_library_items`다.
+- 향후 호환성 필요가 없으면 legacy clips API와 테이블을 정리할 수 있다.
 
 **cloud_tokens**
 
@@ -172,8 +192,9 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 추가로 `pg_trgm` 확장과 조회/검색 인덱스를 적용해 기본 문자열 검색의 성능을 보완한다.
 검색 결과는 세그먼트 raw list가 아니라 영상별로 그룹핑되며, 각 영상 아래에 매칭된 모든 세그먼트와 키워드를 함께 표시한다.
 검색과 목록 조회는 `folder_id` 필터를 지원하며, `folder_id IS NULL` 항목은 `Unfiled`로 다룬다.
-검색 결과는 해당 구간의 타임스탬프와 연결되며, 사용자는 원하는 구간을 클립으로 저장할 수 있다.
-클립은 실제 파일을 저장하지 않고 원본 영상의 위치 정보와 시작/종료 타임스탬프를 참조하며, 구간 전사 텍스트와 라이브러리 표시용 메타데이터를 함께 저장할 수 있다.
+검색 결과는 해당 구간의 타임스탬프와 연결되며, 사용자는 원하는 구간을 클립 트레이에 추가할 수 있다.
+클립 트레이에 모인 구간은 하나의 클립 라이브러리로 저장된다.
+클립 라이브러리는 실제 파일을 저장하지 않고 원본 영상의 위치 정보와 시작/종료 타임스탬프를 참조하며, 구간 전사 텍스트와 AI 생성 메타데이터를 함께 저장한다.
 
 ## 설계 원칙
 

@@ -24,8 +24,8 @@ VidSearch는 이 문제를 해결하기 위해, 영상의 음성을 텍스트와
 - 비동기 처리를 지원하는 worker 파이프라인 및 CLI 엔트리포인트
 - 영상 업로드 및 분석 상태 폴링을 지원하는 FastAPI 앱
 - PostgreSQL 기반 검색 API (`filename`, `segments`, `keywords`, `mvk`)
-- VidSearch 내부 가상 폴더 기반 영상/클립 정리 및 이동
-- 클립 저장, 삭제, 클립 라이브러리 메타데이터 생성 API
+- VidSearch 내부 가상 폴더 기반 영상/클립 라이브러리 정리 및 이동
+- 전사 구간/검색 결과 기반 클립 선택 트레이와 클립 라이브러리 생성/편집 API
 - 업로드, 분석 진행, 라이브러리, 검색, 상세 모달을 갖춘 React + Vite 프론트엔드
 
 **이 프로젝트는 현재 진행 중이다.**
@@ -48,7 +48,7 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `ffmpeg`를 사용한 썸네일 이미지 추출 (5초 시점 jpg)
 - MP3 80분 / WAV 9분 단위 청크 분할 + 30초 overlap 이음새 처리
 - 최대 4개 병렬 Whisper 전사, overlap 구간 문장 경계 기반 병합
-- OpenAI Whisper API를 사용한 음성 전사 및 구간별 타임스탬프 저장 (DB 저장, 파일 병행 출력)
+- OpenAI Whisper API를 사용한 음성 전사 및 구간별 타임스탬프 DB 저장
 - GPT-4.1-mini 기반 LLM 분석 — 요약(최대 5문장), 키워드(최대 10개), MVK(핵심 키워드 3개) 생성
 - async 함수 기반 worker 파이프라인 리팩터링 (CLI 래퍼 유지)
 - PostgreSQL + SQLAlchemy (async) + Alembic 기반 영속 데이터베이스 구축
@@ -57,7 +57,7 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `GET /videos` — 분석 완료 영상 목록 조회
 - `GET /search` — 파일명, 세그먼트, 키워드, MVK 기반 DB 검색
 - `GET /folders` / `POST /folders` / `PATCH /folders/{folder_id}` / `DELETE /folders/{folder_id}` — VidSearch 내부 폴더 관리
-- `PATCH /videos/{video_id}/folder` / `PATCH /clips/{clip_id}/folder` — 영상/클립 폴더 이동
+- `PATCH /videos/{video_id}/folder` / `PATCH /clip-libraries/{library_id}/folder` — 영상/클립 라이브러리 폴더 이동
 - `DELETE /videos/{video_id}` — 영상 및 연관 데이터 삭제
 - `GET /images/{filename}` — 썸네일 정적 파일 서빙
 - `GET /auth/dropbox/connect` / `callback` / `status` / `disconnect` — Dropbox OAuth 연결 관리
@@ -66,21 +66,22 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `GET /auth/google-drive/connect` / `callback` / `status` / `disconnect` — Google Drive OAuth 연결 관리
 - `GET /google-drive/files` — Google Drive 폴더 및 영상 파일 목록 조회
 - `POST /google-drive/analyze` — Google Drive 영상 선택 후 백그라운드 분석 시작
-- `POST /clips` / `GET /clips` / `GET /videos/{video_id}/clips` / `DELETE /clips/{clip_id}` — 클립 저장, 조회, 삭제
-- `POST /clips/generate` — 저장된 클립 묶음을 라이브러리 항목으로 생성
+- `GET /clip-libraries` / `POST /clip-libraries` / `PATCH /clip-libraries/{library_id}` / `DELETE /clip-libraries/{library_id}` — 클립 라이브러리 조회, 생성, 수정, 삭제
+- `DELETE /clip-libraries/{library_id}/items/{item_id}` / `PATCH /clip-libraries/{library_id}/items/order` — 클립 라이브러리 내부 클립 제거 및 순서 변경
 - CORS 설정 (`http://localhost:5173`)
 - 업로드 전 오디오 형식/전사 언어/분석 언어/힌트/메모 입력 모달 구현
 - 영상 업로드 및 분석 진행률 표시 프론트엔드 구현
 - Dropbox 파일 브라우저 및 영상 선택 모달 구현
 - 분석 완료 영상 라이브러리 및 DB 기반 검색 구현
-- 폴더 생성, 폴더별 필터링, 업로드/클라우드 분석/클립 저장 시 폴더 선택 구현
+- 폴더 생성, 폴더별 필터링, 업로드/클라우드 분석/클립 라이브러리 생성 시 폴더 선택 구현
 - 검색 결과를 영상별로 그룹핑하고, 매칭된 모든 세그먼트와 키워드 표시
 - 영상 카드에 MVK 키워드 표시 및 AI 요약 팝오버 구현
 - 영상 상세 모달 (AI 요약, 키워드, MVK, 세그먼트 타임스탬프, 메타데이터, 전체 텍스트, 썸네일) 구현
-- 영상 상세 모달에서 세그먼트 기반 클립 저장, 삭제, 클립 라이브러리 생성 구현
+- 영상 상세 모달과 검색 결과에서 세그먼트 기반 클립 선택, 클립 트레이, 클립 라이브러리 생성 구현
+- 클립 라이브러리 상세 화면, 제목/설명/선정 이유/키워드 수정, 내부 클립 제거 및 순서 변경 구현
 - 영상 삭제 확인 다이얼로그 구현
 - 로컬 업로드 스트리밍 저장 (1MB 청크)
-- 삭제 시 DB 레코드 + 썸네일/메타데이터/오디오/전사 산출물 정리
+- 삭제 시 DB 레코드 + 썸네일 정리, 분석 완료 후 임시 오디오/메타데이터/전사 파일 정리
 - `pg_trgm` + 조회/검색 인덱스 추가
 - backend `unittest` 기반 테스트 추가
 - `make dev` / `make install` / `make test` 포함 Makefile 정비
@@ -98,6 +99,8 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 > -> GPT-4.1-mini LLM 분석 (요약, 키워드, MVK)
 > -> PostgreSQL DB 저장 (videos, segments, summaries, cloud_tokens)
 > -> 검색 API (`filename`, `segments`, `keywords`, `mvk`)
+> -> 전사 구간/검색 결과에서 클립 선택
+> -> 클립 라이브러리 생성 및 편집 (clip_libraries, clip_library_items)
 > -> API 응답 (thumbnail_url, segments, metadata, summary, keywords, mvk)
 
 ---
@@ -120,7 +123,8 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - Dropbox OAuth 토큰은 `cloud_tokens` 테이블에 저장하고, `GET /dropbox/files`로 영상 파일 목록을 조회한다.
 - Google Drive OAuth 토큰은 `cloud_tokens` 테이블에 저장하고, `GET /google-drive/files`로 영상 파일 목록을 조회한다.
 - 분석 상태와 결과는 PostgreSQL에 저장된다. 서버 재시작 후에도 유지된다.
-- `DELETE /videos/{video_id}`는 DB 레코드뿐 아니라 썸네일, 메타데이터, 추출 오디오, 청크 오디오, 전사 결과 디렉터리도 함께 정리한다.
+- `DELETE /videos/{video_id}`는 DB 레코드와 해당 영상의 썸네일 파일을 함께 정리한다.
+- 분석 과정에서 생성되는 임시 비디오, 오디오, 메타데이터, 전사 파일은 분석 완료 후 정리하고, 썸네일 이미지만 서비스 자산으로 유지한다.
 - 썸네일은 `backend/uploads/images/`에 저장되고 `/images/{filename}` 경로로 서빙된다.
 
 **프론트엔드**
@@ -130,6 +134,8 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - 로컬 업로드와 Dropbox/Google Drive 선택을 동일한 업로드 플로우로 묶는다.
 - 검색어가 비어 있으면 `/videos`, 검색어가 있으면 `/search`를 호출한다.
 - 검색 결과는 영상별로 그룹핑되며, 매칭된 모든 세그먼트와 키워드를 함께 표시한다.
+- 상세 모달과 검색 결과에서 선택한 구간은 클립 트레이에 모이고, 사용자는 이를 하나의 클립 라이브러리로 저장할 수 있다.
+- 클립 라이브러리 상세 화면에서는 포함된 클립, 원본 영상, 저장 위치, 타임스탬프, 구간 전사 텍스트를 확인하고 원본 영상의 해당 전사 위치로 이동할 수 있다.
 
 ---
 
@@ -139,21 +145,19 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/worker/services/media.py`: 메타데이터 추출, 오디오 추출/청크 분할, 썸네일 추출 로직
 - `backend/worker/services/transcription.py`: OpenAI Whisper 전사 로직
 - `backend/worker/services/analysis.py`: GPT-4.1-mini 기반 요약/키워드/MVK 분석 로직
-- `backend/api/main.py`: FastAPI 앱 (업로드, 상태 폴링, 목록 조회, 검색, 클립, 삭제, 썸네일 서빙)
+- `backend/api/main.py`: FastAPI 앱 (업로드, 상태 폴링, 목록 조회, 검색, 클립 라이브러리, 삭제, 썸네일 서빙)
 - `backend/api/dropbox.py`: Dropbox OAuth, 파일 브라우징, Dropbox 분석 시작 API
 - `backend/api/google_drive.py`: Google Drive OAuth, 파일 브라우징, Google Drive 분석 시작 API
-- `backend/db/models.py`: SQLAlchemy ORM 모델 (Video, Segment, Summary, Clip, CloudToken)
+- `backend/db/models.py`: SQLAlchemy ORM 모델 (Video, Segment, Summary, Folder, ClipLibrary, ClipLibraryItem, CloudToken)
 - `backend/db/database.py`: 비동기 DB 엔진 및 세션 설정
 - `backend/alembic/`: Alembic 마이그레이션 파일
 - `backend/tests/`: backend `unittest` 테스트
 - `alembic.ini`: Alembic 설정
 - `docker-compose.yml`: PostgreSQL 컨테이너 설정
 - `.env.example`: 환경변수 예시
-- `backend/uploads/videos/`: 입력 비디오 파일 위치
-- `backend/uploads/audio/`: 추출된 오디오 출력 위치
-- `backend/uploads/metadata/`: 추출된 메타데이터 JSON 출력 위치
-- `backend/uploads/transcripts/`: 전사 결과 출력 위치 (파일 병행 저장)
-- `backend/uploads/images/`: 추출된 썸네일 이미지 출력 위치
+- `backend/uploads/videos/`: Worker CLI용 입력 비디오 파일 위치
+- `backend/uploads/images/`: 서비스에서 유지하는 썸네일 이미지 출력 위치
+- `backend/uploads/audio/`, `backend/uploads/metadata/`, `backend/uploads/transcripts/`: 분석 중 생성되는 임시 산출물 위치. API 분석 완료 후 정리된다.
 - `backend/requirements.txt`: backend Python 의존성
 - `frontend/`: React + Vite 프론트엔드
 - `frontend/src/app/components/DropboxBrowser.tsx`: Dropbox 파일 탐색 다이얼로그
@@ -171,7 +175,8 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - Dropbox/Google Drive 분석은 클라우드 파일을 직접 스트리밍 처리하지 않고 `/tmp/vidsearch`로 임시 다운로드한 뒤 worker에 전달한다.
 - 검색은 PostgreSQL `ILIKE` 기반 문자열 검색이며, 의미 기반 검색(pgvector)이나 랭킹 고도화는 아직 없다.
 - 클라우드 토큰 저장 구조는 단일 사용자 MVP 기준이며, 멀티유저 권한 모델은 없다.
-- 클립 저장과 클립 라이브러리 메타데이터 생성은 구현되어 있으나, 공유 링크와 실제 영상 구간 내보내기는 아직 없다.
+- 클립 라이브러리는 원본 영상의 타임스탬프 구간을 참조하는 메타데이터 중심 기능이며, 공유 링크와 실제 영상 구간 내보내기는 아직 없다.
+- legacy `clips` API와 테이블은 호환성/정리 전 단계로 남아 있지만, 현재 프론트엔드의 주 흐름은 `clip_libraries` 기반이다.
 
 ---
 
@@ -274,7 +279,7 @@ python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe
 python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --language ko
 ```
 
-전사 결과는 아래 경로에 저장된다.
+Worker CLI를 직접 실행하면 전사 파일이 아래 경로에 생성될 수 있다. API 분석 흐름에서는 DB 저장 후 임시 분석 산출물을 정리한다.
 
 - 전사 텍스트: `backend/uploads/transcripts/txt/<video_id>/merged.txt`
 - 구간별 타임스탬프: `backend/uploads/transcripts/segments/<video_id>/merged.segments.json`

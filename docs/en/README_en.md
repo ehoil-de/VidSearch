@@ -38,13 +38,13 @@ The current version emphasizes:
 - Mono `16 kHz` audio extraction with `ffmpeg` (`mp3` or `wav`)
 - Thumbnail extraction at the 5-second mark
 - Long-video chunk splitting with overlap-aware merge logic
-- OpenAI Whisper transcription with `.txt` and `.segments.json` output
+- OpenAI Whisper transcription persisted as full text and timestamped DB segments
 - GPT-4.1-mini summary, keywords, and MVK generation
 - FastAPI endpoints for upload, Dropbox/Google Drive analysis, polling, listing, search, delete, and image serving
-- VidSearch-internal virtual folders for organizing and moving videos/clips
-- clip save, delete, and clip library metadata generation APIs
+- VidSearch-internal virtual folders for organizing and moving videos/clip libraries
+- clip selection tray plus clip library create/edit APIs
 - Local upload streaming to `/tmp/vidsearch` in 1MB chunks
-- Cleanup of DB rows plus generated thumbnail / metadata / audio / transcript artifacts on delete
+- cleanup of temporary metadata / audio / transcript artifacts after analysis, with thumbnails kept as service assets
 - `pg_trgm` plus search/listing indexes for the current keyword search flow
 - Backend `unittest` coverage for core helper logic
 - `make dev`, `make install`, and `make test` workflow
@@ -62,6 +62,8 @@ The current version emphasizes:
 > -> GPT-4.1-mini summary / keyword / MVK analysis
 > -> PostgreSQL persistence
 > -> search API responses
+> -> clip selection from transcript/search results
+> -> clip library creation and editing
 
 ---
 
@@ -80,9 +82,10 @@ The current version emphasizes:
 - local uploads are streamed to `/tmp/vidsearch` in 1MB chunks instead of being read fully into memory
 - `POST /dropbox/analyze` downloads a temporary Dropbox link and runs the same worker pipeline
 - `POST /google-drive/analyze` downloads the selected Google Drive file and runs the same worker pipeline
-- `DELETE /videos/{video_id}` removes both DB records and generated artifact files
+- `DELETE /videos/{video_id}` removes DB records and the retained thumbnail file
+- temporary video/audio/metadata/transcript files are cleaned after API analysis; thumbnails are retained for the UI
 - thumbnails are served from `/images/{filename}`
-- clip ranges can be saved from transcript segments, deleted, and converted into clip library metadata manually or with AI
+- selected transcript/search ranges can be collected in the clip tray and saved as a clip library manually or with AI
 
 **Frontend**
 
@@ -90,8 +93,9 @@ The current version emphasizes:
 - shows upload progress and recent completion state
 - uses `/videos` when the search box is empty and `/search` when a query is present
 - groups search results by video and shows matched segments plus keywords
-- supports segment-based clip saving, clip deletion, and clip library metadata generation in the detail modal
-- supports folder creation, folder filtering, and folder selection during upload/cloud analysis/clip saving
+- supports segment-based clip selection from the detail modal and search results
+- supports clip library detail/edit views, item removal, item reordering, and jumping back to the original transcript range
+- supports folder creation, folder filtering, and folder selection during upload/cloud analysis/clip library creation
 
 ---
 
@@ -101,7 +105,7 @@ The current version emphasizes:
 - `backend/worker/services/media.py`: metadata, audio, chunking, thumbnail logic
 - `backend/worker/services/transcription.py`: Whisper transcription logic
 - `backend/worker/services/analysis.py`: GPT-4.1-mini summary / keyword / MVK logic
-- `backend/api/main.py`: FastAPI app for upload, polling, listing, search, clips, delete, and image serving
+- `backend/api/main.py`: FastAPI app for upload, polling, listing, search, clip libraries, delete, and image serving
 - `backend/api/dropbox.py`: Dropbox OAuth, browser, and Dropbox analysis API
 - `backend/api/google_drive.py`: Google Drive OAuth, browser, and Google Drive analysis API
 - `backend/db/models.py`: SQLAlchemy ORM models
@@ -117,7 +121,8 @@ The current version emphasizes:
 
 - Dropbox and Google Drive are implemented; Vimeo is deferred because Video File Access is gated by account permissions
 - search is still PostgreSQL `ILIKE` keyword matching, not semantic search
-- clip saving and clip library metadata generation are implemented; share links and actual video segment export are not implemented yet
+- clip libraries reference original video timestamp ranges; share links and actual video segment export are not implemented yet
+- legacy `clips` APIs and tables remain for compatibility/cleanup, but the current frontend flow uses `clip_libraries`
 - token storage is still MVP-style single-user storage
 
 ---
@@ -194,7 +199,7 @@ python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe
 python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --language ko
 ```
 
-Transcript output is written to:
+Running the worker CLI directly may leave transcript files at:
 
 - `backend/uploads/transcripts/txt/<video_id>/merged.txt`
 - `backend/uploads/transcripts/segments/<video_id>/merged.segments.json`

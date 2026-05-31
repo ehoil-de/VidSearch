@@ -5,7 +5,7 @@
 - The current system is a working end-to-end MVP, not just a local worker prototype.
 - Local upload, Dropbox analysis, and Google Drive analysis all feed the same async media pipeline.
 - The flow is: upload/select -> metadata/thumbnail/audio extraction -> chunked Whisper transcription -> GPT analysis -> PostgreSQL persistence -> frontend search and browsing.
-- Backend search, Dropbox/Google Drive integration, VidSearch-internal folders, clip saving, and clip library metadata generation are implemented.
+- Backend search, Dropbox/Google Drive integration, VidSearch-internal folders, clip selection, and clip library create/edit workflows are implemented.
 
 ## Current State
 
@@ -41,7 +41,7 @@ Roles:
 - Storage keeps original media references; current Dropbox and Google Drive flows download temporarily only for analysis
 - Worker runs slow media-analysis tasks
 - Database stores structured outputs and processing state
-- Frontend exposes search, timestamp navigation, clip saving, and clip library metadata workflows
+- Frontend exposes search, timestamp navigation, clip selection, and clip library workflows
 
 ## Processing Flow
 
@@ -50,7 +50,7 @@ Roles:
 3. The worker extracts metadata, thumbnail, and audio.
 4. The worker transcribes audio and generates summary/keywords/MVK.
 5. The system stores structured outputs in PostgreSQL.
-6. The frontend uses them for search, browsing, and detail views.
+6. The frontend uses them for search, browsing, detail views, clip selection, and clip library creation/editing.
 
 ## Database Design
 
@@ -94,7 +94,7 @@ PostgreSQL + SQLAlchemy async + Alembic are used.
 | created_at | TIMESTAMP | Created time |
 | updated_at | TIMESTAMP | Updated time |
 
-Folders are VidSearch-internal virtual folders, not Dropbox or Google Drive folders. Deleting a folder leaves videos and clips intact and moves them to `folder_id = NULL`.
+Folders are VidSearch-internal virtual folders, not Dropbox or Google Drive folders. Deleting a folder leaves videos and clip libraries intact and moves them to `folder_id = NULL`.
 
 **segments**
 
@@ -119,24 +119,36 @@ Folders are VidSearch-internal virtual folders, not Dropbox or Google Drive fold
 | mvk | TEXT[] | Most valuable keywords |
 | created_at | TIMESTAMP | Created time |
 
-**clips**
+**clip_libraries**
 
 | Column | Type | Description |
 |--------|------|-------------|
 | id | UUID PK | Unique identifier |
-| video_id | UUID FK | References `videos.id` |
 | folder_id | UUID FK nullable | VidSearch internal folder reference |
-| start_time | FLOAT | Clip start time |
-| end_time | FLOAT | Clip end time |
-| transcript_text | TEXT | Transcript text covered by the clip range |
-| title | TEXT | Clip library display title |
-| description | TEXT | Manual or AI-generated description |
+| title | TEXT | Clip library title |
+| description | TEXT nullable | Manual or AI-generated description |
+| selection_reason | TEXT nullable | AI-generated reason for selecting the clips |
 | keywords | TEXT[] | Clip library keywords |
 | generation_source | TEXT | `manual` or `ai` |
-| generated_at | TIMESTAMP | Library metadata generation time |
+| created_at | TIMESTAMP | Created time |
+| updated_at | TIMESTAMP | Updated time |
+
+Clip libraries are top-level bundles of timestamp ranges selected from one or more original videos. Title, description, selection reason, keywords, folder assignment, item removal, and item order can be edited.
+
+**clip_library_items**
+
+| Column | Type | Description |
+|--------|------|-------------|
+| id | UUID PK | Unique identifier |
+| library_id | UUID FK | References `clip_libraries.id` |
+| video_id | UUID FK | References the original `videos.id` |
+| position | INT | Item order inside the library |
+| start_time | FLOAT | Start time in the original video |
+| end_time | FLOAT | End time in the original video |
+| transcript_text | TEXT nullable | Transcript text covered by the selected range |
 | created_at | TIMESTAMP | Created time |
 
-`POST /clips/generate` builds library metadata from the saved clips for one video and stores it on the first clip in that set.
+The current frontend creates these through `POST /clip-libraries` from the clip tray. The legacy `clips` table/API remains in code for compatibility/cleanup but is no longer the primary UI flow.
 
 **cloud_tokens**
 

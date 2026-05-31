@@ -11,7 +11,7 @@
 
 `ffprobe` reads structured video format/stream information.
 Normalized metadata includes duration, codec, dimensions, frame rate, and audio presence.
-The result is written to `backend/uploads/metadata/<id>.json`.
+In the API analysis flow, the metadata JSON file is cleaned up after the result is persisted to the database.
 
 ### 2. Thumbnail Extraction
 
@@ -37,7 +37,7 @@ Long audio is split before transcription.
 - 30 seconds of overlap are added between chunks
 - if only one chunk is needed, the original extracted audio is reused
 
-Chunk files are written under `backend/uploads/audio/<id>/`.
+Chunk files are created under `backend/uploads/audio/<id>/` during analysis and cleaned up after API analysis completes.
 
 ### 5. Parallel Whisper Transcription
 
@@ -51,12 +51,12 @@ Overlap merge strategy:
 3. cut the previous chunk at that boundary
 4. keep current chunk segments only after the cutoff
 
-Merged outputs are written to:
+The worker produces merged text and segment JSON outputs:
 
 - `backend/uploads/transcripts/txt/<id>/merged.txt`
 - `backend/uploads/transcripts/segments/<id>/merged.segments.json`
 
-If there are multiple chunks, per-chunk transcript files are also written.
+If there are multiple chunks, per-chunk transcript files may also be created. In the API analysis flow, transcript files are persisted to the database and then cleaned up.
 
 ### 6. LLM Analysis
 
@@ -75,7 +75,9 @@ The system stores structured results in:
 - `videos`
 - `segments`
 - `summaries`
-- `clips`
+- `folders`
+- `clip_libraries`
+- `clip_library_items`
 - `cloud_tokens`
 
 ### 8. Search
@@ -107,16 +109,16 @@ Inputs:
 
 File outputs:
 
-- `backend/uploads/metadata/<id>.json`
-- `backend/uploads/audio/<id>.mp3` or `.wav`
-- `backend/uploads/audio/<id>/`
-- `backend/uploads/images/<id>.jpg`
-- `backend/uploads/transcripts/txt/<id>/merged.txt`
-- `backend/uploads/transcripts/segments/<id>/merged.segments.json`
+- `backend/uploads/images/<id>.jpg`: retained thumbnail served from `/images/<id>.jpg`
+- `backend/uploads/metadata/<id>.json`: temporary metadata file cleaned after API analysis
+- `backend/uploads/audio/<id>.mp3` or `.wav`: temporary extracted audio cleaned after API analysis
+- `backend/uploads/audio/<id>/`: temporary chunk audio directory cleaned after API analysis
+- `backend/uploads/transcripts/txt/<id>/merged.txt`: temporary transcript text cleaned after API analysis
+- `backend/uploads/transcripts/segments/<id>/merged.segments.json`: temporary timestamp segments cleaned after API analysis
 
 Database outputs:
 
-- `videos`, `segments`, `summaries`, `clips`, `cloud_tokens`
+- `videos`, `segments`, `summaries`, `folders`, `clip_libraries`, `clip_library_items`, `cloud_tokens`
 
 ## Requirements
 

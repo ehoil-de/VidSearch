@@ -128,17 +128,20 @@ uploading → extracting → transcribing → completed
 
 ---
 
+#### `GET /videos/{video_id}`
+
+특정 영상의 상세 정보를 반환한다. 클립 라이브러리 상세 화면에서 포함된 클립을 클릭하면 이 엔드포인트로 원본 영상 정보를 가져오고, 전사 결과에서 해당 타임스탬프 구간을 찾아 강조한다.
+
+응답 구조는 `GET /videos/{video_id}/status`의 완료 응답 안에 들어가는 `result`와 같은 형태를 사용한다.
+
+---
+
 #### `DELETE /videos/{video_id}`
 
-저장된 영상 정보(전사 결과, 썸네일, 메타데이터)를 삭제한다.
-현재 구현은 DB 레코드뿐 아니라 아래 산출물도 함께 정리한다.
+저장된 영상 정보와 연관 DB 레코드를 삭제한다.
+현재 API 분석 흐름은 분석 완료 후 임시 오디오/메타데이터/전사 파일을 정리하므로, 삭제 시에는 주로 DB 레코드와 유지 중인 썸네일 이미지를 정리한다.
 
 - `backend/uploads/images/<id>.jpg`
-- `backend/uploads/metadata/<id>.json`
-- `backend/uploads/audio/<id>.mp3` 또는 `.wav`
-- `backend/uploads/audio/<id>/` 청크 디렉터리
-- `backend/uploads/transcripts/txt/<id>/`
-- `backend/uploads/transcripts/segments/<id>/`
 
 **응답** `200 OK`
 
@@ -426,7 +429,7 @@ DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 Post
 
 ### 폴더
 
-폴더는 Dropbox/Google Drive의 실제 폴더가 아니라 VidSearch 내부 라이브러리 정리용 가상 폴더다. 영상과 클립은 `folder_id`로 폴더에 배치되며, 폴더가 삭제되면 영상/클립은 삭제되지 않고 `folder_id = null` 상태가 된다.
+폴더는 Dropbox/Google Drive의 실제 폴더가 아니라 VidSearch 내부 라이브러리 정리용 가상 폴더다. 영상과 클립 라이브러리는 `folder_id`로 폴더에 배치되며, 폴더가 삭제되면 영상/클립 라이브러리는 삭제되지 않고 `folder_id = null` 상태가 된다.
 
 #### `GET /folders`
 
@@ -457,7 +460,7 @@ DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 Post
 
 #### `DELETE /folders/{folder_id}`
 
-폴더를 삭제한다. 하위 폴더는 함께 삭제되고, 해당 폴더에 있던 영상/클립은 `Unfiled`로 이동한다.
+폴더를 삭제한다. 하위 폴더는 함께 삭제되고, 해당 폴더에 있던 영상/클립 라이브러리는 `Unfiled`로 이동한다.
 
 #### `PATCH /videos/{video_id}/folder`
 
@@ -471,9 +474,9 @@ DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 Post
 
 `folder_id`를 `null`로 보내면 `Unfiled`로 이동한다.
 
-#### `PATCH /clips/{clip_id}/folder`
+#### `PATCH /clip-libraries/{library_id}/folder`
 
-클립을 다른 폴더로 이동한다.
+클립 라이브러리를 다른 폴더로 이동한다.
 
 ```json
 {
@@ -485,20 +488,42 @@ DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 Post
 
 ---
 
-### 클립
+### 클립 라이브러리
 
-#### `POST /clips`
+현재 프론트엔드의 주 흐름은 개별 클립을 먼저 저장하는 방식이 아니라, 영상 상세 전사 결과나 검색 결과에서 원하는 구간을 클립 트레이에 모은 뒤 하나의 클립 라이브러리로 저장하는 방식이다. 클립 라이브러리는 실제 영상 파일을 새로 만들지 않고 원본 영상 ID와 타임스탬프 구간을 참조한다.
 
-원하는 타임스탬프 구간을 클립으로 저장한다.
+#### `GET /clip-libraries`
+
+저장된 클립 라이브러리 목록을 최신순으로 반환한다.
+
+`folder_id` 쿼리 파라미터를 지원하며, `unfiled`를 넘기면 폴더가 없는 클립 라이브러리만 반환한다.
+
+#### `POST /clip-libraries`
+
+선택한 여러 구간을 하나의 클립 라이브러리로 생성한다. `use_ai`가 `true`이면 선택 구간의 전사 텍스트, 주변 문맥, 원본 영상의 요약/키워드를 참고해 제목, 설명, 선정 이유, 키워드를 생성한다. 사용자가 `title`을 입력한 경우 AI 생성 시에도 해당 제목을 유지한다.
 
 **요청**
 
 ```json
 {
-  "video_id": "abc123",
+  "title": "발표용 핵심 장면",
+  "description": "",
+  "use_ai": true,
   "folder_id": "folder-id",
-  "start_time": 10.5,
-  "end_time": 18.2
+  "items": [
+    {
+      "video_id": "video-id-1",
+      "start_time": 10.5,
+      "end_time": 18.2,
+      "transcript_text": "해당 구간 자막"
+    },
+    {
+      "video_id": "video-id-2",
+      "start_time": 42.0,
+      "end_time": 51.0,
+      "transcript_text": "다른 영상에서 선택한 구간 자막"
+    }
+  ]
 }
 ```
 
@@ -506,84 +531,69 @@ DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 Post
 
 ```json
 {
-  "id": "clip-id",
-  "video_id": "abc123",
+  "id": "library-id",
   "folder_id": "folder-id",
-  "start_time": 10.5,
-  "end_time": 18.2,
-  "transcript_text": "해당 구간 자막",
-  "title": null,
-  "description": null,
-  "keywords": [],
-  "generation_source": null,
-  "generated_at": null,
-  "created_at": "2026-05-29T12:00:00"
+  "title": "발표용 핵심 장면",
+  "description": "선택한 구간에 대한 설명",
+  "selection_reason": "이 구간들이 함께 선정된 이유",
+  "keywords": ["핵심", "발표"],
+  "generation_source": "ai",
+  "created_at": "2026-05-31T12:00:00",
+  "updated_at": "2026-05-31T12:00:00",
+  "items": [
+    {
+      "id": "item-id",
+      "video_id": "video-id-1",
+      "position": 0,
+      "start_time": 10.5,
+      "end_time": 18.2,
+      "transcript_text": "해당 구간 자막",
+      "video": {
+        "filename": "sample.mp4",
+        "thumbnail_url": "/images/video-id-1.jpg",
+        "source_cloud": null,
+        "source_path": "/tmp/vidsearch/sample.mp4",
+        "folder_id": null
+      }
+    }
+  ]
 }
 ```
 
-#### `GET /videos/{video_id}/clips`
+#### `PATCH /clip-libraries/{library_id}`
 
-특정 영상에 저장된 클립 목록을 시작 시간 순서로 반환한다.
-
-#### `GET /clips`
-
-저장된 전체 클립 목록을 최신순으로 반환한다.
-
-`folder_id` 쿼리 파라미터를 지원하며, `unfiled`를 넘기면 폴더가 없는 클립만 반환한다.
-
-#### `GET /clips/{clip_id}`
-
-저장된 클립을 조회한다.
-
-#### `POST /clips/{clip_id}/generate`
-
-저장된 클립을 라이브러리 항목으로 생성한다. `use_ai`가 `true`이면 클립 자막을 AI로 분석해 제목/설명/키워드를 채운다. `false`이면 사용자가 입력한 `description`을 저장한다.
+클립 라이브러리의 제목, 설명, 선정 이유, 키워드를 수정한다.
 
 ```json
 {
-  "description": "직접 입력한 설명",
-  "use_ai": false
+  "title": "수정된 제목",
+  "description": "수정된 설명",
+  "selection_reason": "수정된 선정 이유",
+  "keywords": ["수정", "키워드"]
 }
 ```
 
-#### `POST /clips/generate`
+#### `DELETE /clip-libraries/{library_id}/items/{item_id}`
 
-특정 영상에 저장된 클립 묶음을 기반으로 클립 라이브러리 항목을 생성한다. 현재 구현은 해당 영상의 저장된 클립들을 시간순으로 모은 뒤 첫 번째 클립에 라이브러리 메타데이터를 저장하고, 갱신된 클립 목록을 함께 반환한다.
+클립 라이브러리에 포함된 특정 구간을 제거한다. 라이브러리에는 최소 1개의 클립이 필요하므로 마지막 항목은 삭제할 수 없다.
+
+#### `PATCH /clip-libraries/{library_id}/items/order`
+
+클립 라이브러리 내부 클립 순서를 변경한다.
 
 ```json
 {
-  "video_id": "abc123",
-  "folder_id": "folder-id",
-  "description": "직접 입력한 설명",
-  "use_ai": false
+  "item_ids": ["item-id-2", "item-id-1", "item-id-3"]
 }
 ```
 
-**응답** `200 OK`
+#### `DELETE /clip-libraries/{library_id}`
 
-```json
-{
-  "library": {
-    "id": "clip-id",
-    "video_id": "abc123",
-    "folder_id": "folder-id",
-    "start_time": 10.5,
-    "end_time": 18.2,
-    "transcript_text": "해당 구간 자막",
-    "title": "직접 입력한 설명",
-    "description": "직접 입력한 설명",
-    "keywords": [],
-    "generation_source": "manual",
-    "generated_at": "2026-05-29T12:00:00",
-    "created_at": "2026-05-29T11:55:00"
-  },
-  "clips": []
-}
-```
+클립 라이브러리를 삭제한다. 원본 영상은 삭제되지 않는다.
 
-#### `DELETE /clips/{clip_id}`
+#### legacy `clips` API
 
-저장된 클립을 삭제한다.
+`POST /clips`, `GET /clips`, `GET /videos/{video_id}/clips`, `DELETE /clips/{clip_id}`, `POST /clips/generate`는 코드에 남아 있지만 현재 프론트엔드의 주 사용 흐름에서는 사용하지 않는다. 향후 호환성 필요가 없으면 제거 대상이다.
 
 ---
 

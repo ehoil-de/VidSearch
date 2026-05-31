@@ -97,19 +97,18 @@ Returns analyzed videos with full grouped result payload.
 
 Supports `folder_id` query filtering. Use `folder_id=unfiled` to return videos without a folder.
 
+#### `GET /videos/{video_id}`
+
+Returns one analyzed video detail payload. The clip library detail view uses this endpoint to open the original video and highlight the transcript range for a selected clip library item.
+
 #### `DELETE /videos/{video_id}`
 
-Deletes stored video information and generated artifacts.
+Deletes stored video information and related database records.
 
-Current implementation removes:
+In the API analysis flow, temporary metadata/audio/transcript artifacts are cleaned up after analysis completes. Deleting a video mainly removes database records and the retained thumbnail asset.
 
-- DB rows in `videos`, `segments`, `summaries`, `clips`
+- DB rows in `videos`, `segments`, `summaries`, `clip_library_items`, and legacy `clips`
 - `backend/uploads/images/<id>.jpg`
-- `backend/uploads/metadata/<id>.json`
-- `backend/uploads/audio/<id>.mp3` or `.wav`
-- `backend/uploads/audio/<id>/`
-- `backend/uploads/transcripts/txt/<id>/`
-- `backend/uploads/transcripts/segments/<id>/`
 
 ---
 
@@ -269,7 +268,7 @@ Current search behavior:
 
 ### Folders
 
-Folders are VidSearch-internal virtual library folders, not Dropbox or Google Drive folders. Videos and clips are assigned with `folder_id`. Deleting a folder does not delete videos or clips; they move to `Unfiled`.
+Folders are VidSearch-internal virtual library folders, not Dropbox or Google Drive folders. Videos and clip libraries are assigned with `folder_id`. Deleting a folder does not delete videos or clip libraries; they move to `Unfiled`.
 
 #### `GET /folders`
 
@@ -300,7 +299,7 @@ Updates a folder.
 
 #### `DELETE /folders/{folder_id}`
 
-Deletes a folder. Child folders are deleted with it, and videos/clips in those folders become unfiled.
+Deletes a folder. Child folders are deleted with it, and videos/clip libraries in those folders become unfiled.
 
 #### `PATCH /videos/{video_id}/folder`
 
@@ -312,9 +311,9 @@ Moves a video to another folder. Send `folder_id: null` to move it to `Unfiled`.
 }
 ```
 
-#### `PATCH /clips/{clip_id}/folder`
+#### `PATCH /clip-libraries/{library_id}/folder`
 
-Moves a clip to another folder. Send `folder_id: null` to move it to `Unfiled`.
+Moves a clip library to another folder. Send `folder_id: null` to move it to `Unfiled`.
 
 ```json
 {
@@ -324,62 +323,71 @@ Moves a clip to another folder. Send `folder_id: null` to move it to `Unfiled`.
 
 ---
 
-### Clips
+### Clip Libraries
 
-#### `POST /clips`
+The current frontend flow does not require saving individual clips first. Users select timestamp ranges from video transcripts or search results, collect them in the clip tray, and save them as one clip library. A clip library references original video IDs and timestamp ranges instead of creating new video files.
 
-Saves a timestamp range as a clip.
+#### `GET /clip-libraries`
+
+Returns clip libraries, newest first.
+
+Supports `folder_id` query filtering. Use `folder_id=unfiled` to return clip libraries without a folder.
+
+#### `POST /clip-libraries`
+
+Creates a clip library from selected timestamp ranges. If `use_ai` is `true`, the server uses selected transcripts, surrounding context, and source video summaries/keywords to generate description, selection reason, and keywords. If `title` is provided, the AI flow preserves it.
 
 ```json
 {
-  "video_id": "abc123",
+  "title": "Presentation highlights",
+  "description": "",
+  "use_ai": true,
   "folder_id": "folder-id",
-  "start_time": 10.5,
-  "end_time": 18.2
+  "items": [
+    {
+      "video_id": "video-id-1",
+      "start_time": 10.5,
+      "end_time": 18.2,
+      "transcript_text": "Transcript text for the selected range"
+    }
+  ]
 }
 ```
 
-#### `GET /videos/{video_id}/clips`
+#### `PATCH /clip-libraries/{library_id}`
 
-Returns clips saved for a specific video.
-
-#### `GET /clips`
-
-Returns all saved clips, newest first.
-
-Supports `folder_id` query filtering. Use `folder_id=unfiled` to return clips without a folder.
-
-#### `GET /clips/{clip_id}`
-
-Returns one saved clip.
-
-#### `POST /clips/{clip_id}/generate`
-
-Creates library metadata for a saved clip. If `use_ai` is `true`, the server analyzes the clip transcript and stores title, description, and keywords. If `false`, it stores the provided description.
+Updates title, description, selection reason, and keywords.
 
 ```json
 {
-  "description": "Manual clip description",
-  "use_ai": false
+  "title": "Updated title",
+  "description": "Updated description",
+  "selection_reason": "Updated selection reason",
+  "keywords": ["updated", "keywords"]
 }
 ```
 
-#### `POST /clips/generate`
+#### `DELETE /clip-libraries/{library_id}/items/{item_id}`
 
-Creates clip library metadata from the saved clips for a specific video. The current implementation combines saved clips for the video in timestamp order, stores the generated metadata on the first clip, and returns the updated clip list.
+Removes one item from a clip library. A library must keep at least one item.
+
+#### `PATCH /clip-libraries/{library_id}/items/order`
+
+Reorders clip library items.
 
 ```json
 {
-  "video_id": "abc123",
-  "folder_id": "folder-id",
-  "description": "Manual clip description",
-  "use_ai": false
+  "item_ids": ["item-id-2", "item-id-1", "item-id-3"]
 }
 ```
 
-#### `DELETE /clips/{clip_id}`
+#### `DELETE /clip-libraries/{library_id}`
 
-Deletes a saved clip.
+Deletes a clip library. Original videos are not deleted.
+
+#### legacy `clips` APIs
+
+`POST /clips`, `GET /clips`, `GET /videos/{video_id}/clips`, `DELETE /clips/{clip_id}`, and `POST /clips/generate` still exist in code, but the current frontend does not use them as the primary flow.
 
 ---
 
