@@ -36,6 +36,9 @@ test: test-backend test-frontend  ## 백엔드 테스트 + 프런트 검증
 test-backend:  ## backend unittest 실행
 	backend/.venv/bin/python -m unittest discover -s backend/tests -v
 
+test-backend-report:  ## backend 테스트 실행 및 HTML/JSON/로그 보고서 생성
+	$(PYTHON) -m backend.test_report
+
 test-frontend:  ## frontend lint + build 실행
 	cd frontend && npm run lint && npm run build
 
@@ -43,4 +46,4 @@ test-frontend:  ## frontend lint + build 실행
 help:  ## 사용 가능한 명령어 출력
 	@grep -E '^[a-zA-Z_%\-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-30s %s\n", $$1, $$2}'
 
-.PHONY: dev api frontend install install-backend install-frontend test test-backend test-frontend help
+.PHONY: dev api frontend install install-backend install-frontend test test-backend test-backend-report test-frontend help
