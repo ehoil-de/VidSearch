@@ -126,3 +126,10 @@ export interface Folder {
   created_at?: string | null;
   updated_at?: string | null;
 }
+
+export interface CurrentUser {
+  id: string;
+  email: string;
+  name?: string | null;
+  picture_url?: string | null;
+}

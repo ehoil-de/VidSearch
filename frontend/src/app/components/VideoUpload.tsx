@@ -100,7 +100,7 @@ export function VideoUpload({
 
   const handleGoogleDriveClick = useCallback(() => {
     if (googleDriveStatus?.configured === false) {
-      window.alert("Google Drive 연동 설정이 비어 있습니다. 서버의 GOOGLE_CLIENT_ID와 GOOGLE_CLIENT_SECRET을 확인하세요.");
+      window.alert("Google Drive 연동 설정이 비어 있습니다. 서버의 GOOGLE_DRIVE_CLIENT_ID와 GOOGLE_DRIVE_CLIENT_SECRET을 확인하세요.");
       return;
     }
     if (!googleDriveStatus?.connected) {

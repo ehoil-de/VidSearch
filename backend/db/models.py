@@ -16,6 +16,7 @@ class Video(Base):
     __tablename__ = "videos"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
     folder_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("folders.id", ondelete="SET NULL"), nullable=True)
     filename: Mapped[str] = mapped_column(Text, nullable=False)
     filesize: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -41,6 +42,40 @@ class Video(Base):
     clips: Mapped[list["Clip"]] = relationship("Clip", back_populates="video", cascade="all, delete-orphan")
     clip_library_items: Mapped[list["ClipLibraryItem"]] = relationship("ClipLibraryItem", back_populates="video", cascade="all, delete-orphan")
     folder: Mapped["Folder | None"] = relationship("Folder", back_populates="videos")
+    user: Mapped["User | None"] = relationship("User", back_populates="videos")
+
+
+class User(Base):
+    # Google OAuth로 로그인한 VidSearch 사용자다.
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    google_sub: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    email: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str | None] = mapped_column(Text)
+    picture_url: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow, server_default=func.now())
+
+    sessions: Mapped[list["AuthSession"]] = relationship("AuthSession", back_populates="user", cascade="all, delete-orphan")
+    videos: Mapped[list["Video"]] = relationship("Video", back_populates="user", cascade="all, delete-orphan")
+    folders: Mapped[list["Folder"]] = relationship("Folder", back_populates="user", cascade="all, delete-orphan")
+    clips: Mapped[list["Clip"]] = relationship("Clip", back_populates="user", cascade="all, delete-orphan")
+    clip_libraries: Mapped[list["ClipLibrary"]] = relationship("ClipLibrary", back_populates="user", cascade="all, delete-orphan")
+    cloud_tokens: Mapped[list["CloudToken"]] = relationship("CloudToken", back_populates="user", cascade="all, delete-orphan")
+
+
+class AuthSession(Base):
+    # 브라우저 로그인 세션이다. 원본 토큰 대신 해시만 저장한다.
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
+
+    user: Mapped["User"] = relationship("User", back_populates="sessions")
 
 
 class Folder(Base):
@@ -48,6 +83,7 @@ class Folder(Base):
     __tablename__ = "folders"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     parent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("folders.id", ondelete="CASCADE"), nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -64,6 +100,7 @@ class Folder(Base):
     videos: Mapped[list["Video"]] = relationship("Video", back_populates="folder")
     clips: Mapped[list["Clip"]] = relationship("Clip", back_populates="folder")
     clip_libraries: Mapped[list["ClipLibrary"]] = relationship("ClipLibrary", back_populates="folder")
+    user: Mapped["User | None"] = relationship("User", back_populates="folders")
 
 
 class Segment(Base):
@@ -100,6 +137,7 @@ class Clip(Base):
     __tablename__ = "clips"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
     video_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
     folder_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("folders.id", ondelete="SET NULL"), nullable=True)
     start_time: Mapped[float] = mapped_column(Float, nullable=False)
@@ -114,6 +152,7 @@ class Clip(Base):
 
     video: Mapped["Video"] = relationship("Video", back_populates="clips")
     folder: Mapped["Folder | None"] = relationship("Folder", back_populates="clips")
+    user: Mapped["User | None"] = relationship("User", back_populates="clips")
 
 
 class ClipLibrary(Base):
@@ -121,6 +160,7 @@ class ClipLibrary(Base):
     __tablename__ = "clip_libraries"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
     folder_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("folders.id", ondelete="SET NULL"), nullable=True)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
@@ -131,6 +171,7 @@ class ClipLibrary(Base):
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow, server_default=func.now())
 
     folder: Mapped["Folder | None"] = relationship("Folder", back_populates="clip_libraries")
+    user: Mapped["User | None"] = relationship("User", back_populates="clip_libraries")
     items: Mapped[list["ClipLibraryItem"]] = relationship(
         "ClipLibraryItem",
         back_populates="library",
@@ -162,10 +203,12 @@ class CloudToken(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     provider: Mapped[str] = mapped_column(Text, nullable=False)
-    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
     access_token: Mapped[str] = mapped_column(Text, nullable=False)
     refresh_token: Mapped[str | None] = mapped_column(Text)
     account_id: Mapped[str | None] = mapped_column(Text)
     account_name: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow, server_default=func.now())
+
+    user: Mapped["User | None"] = relationship("User", back_populates="cloud_tokens")

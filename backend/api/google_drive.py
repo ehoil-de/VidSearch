@@ -3,16 +3,16 @@ import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import AsyncSessionLocal, get_db
-from backend.db.models import CloudToken, Folder, Segment, Summary, Video
+from backend.db.models import CloudToken, Folder, Segment, Summary, User, Video
+from backend.api.auth import cloud_oauth_redirect, require_user, valid_cloud_oauth_state
 from backend.worker.worker import analyze_video
 
 UPLOAD_DIR = Path("/tmp/vidsearch")
@@ -31,9 +31,9 @@ router = APIRouter()
 
 def _google_drive_settings() -> tuple[str, str, str, str]:
     return (
-        os.getenv("GOOGLE_CLIENT_ID", ""),
-        os.getenv("GOOGLE_CLIENT_SECRET", ""),
-        os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/auth/google-drive/callback"),
+        os.getenv("GOOGLE_DRIVE_CLIENT_ID", ""),
+        os.getenv("GOOGLE_DRIVE_CLIENT_SECRET", ""),
+        os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:5173/api/auth/google-drive/callback"),
         os.getenv("FRONTEND_URL", "http://localhost:5173"),
     )
 
@@ -43,17 +43,17 @@ def _ensure_google_drive_configured() -> None:
     if not client_id or not client_secret:
         raise HTTPException(
             status_code=503,
-            detail="Google Drive 연동 설정이 비어 있습니다. GOOGLE_CLIENT_ID와 GOOGLE_CLIENT_SECRET을 확인하세요.",
+            detail="Google Drive 연동 설정이 비어 있습니다. GOOGLE_DRIVE_CLIENT_ID와 GOOGLE_DRIVE_CLIENT_SECRET을 확인하세요.",
         )
 
 
-async def _get_token(db: AsyncSession) -> CloudToken | None:
+async def _get_token(db: AsyncSession, user: User) -> CloudToken | None:
     return (await db.execute(
-        select(CloudToken).where(CloudToken.provider == "google_drive")
+        select(CloudToken).where(CloudToken.provider == "google_drive", CloudToken.user_id == user.id)
     )).scalar_one_or_none()
 
 
-async def _get_folder_or_400(db: AsyncSession, folder_id: str) -> Folder | None:
+async def _get_folder_or_400(db: AsyncSession, folder_id: str, user: User) -> Folder | None:
     if not folder_id.strip():
         return None
     try:
@@ -61,7 +61,7 @@ async def _get_folder_or_400(db: AsyncSession, folder_id: str) -> Folder | None:
     except ValueError:
         raise HTTPException(status_code=400, detail="folder_id 형식이 올바르지 않습니다.")
     folder = await db.get(Folder, folder_uuid)
-    if not folder:
+    if not folder or folder.user_id != user.id:
         raise HTTPException(status_code=400, detail="folder_id를 찾을 수 없습니다.")
     return folder
 
@@ -120,8 +120,8 @@ async def _fetch_drive_json(access_token: str, path: str, *, params: dict | None
         return response.json()
 
 
-async def _get_access_token_or_401(db: AsyncSession) -> tuple[CloudToken, str]:
-    token = await _get_token(db)
+async def _get_access_token_or_401(db: AsyncSession, user: User) -> tuple[CloudToken, str]:
+    token = await _get_token(db, user)
     if not token or not token.refresh_token:
         raise HTTPException(status_code=401, detail="Google Drive가 연결되지 않았습니다.")
     try:
@@ -144,7 +144,7 @@ def _safe_drive_filename(name: str, fallback: str) -> str:
 
 
 @router.get("/auth/google-drive/connect")
-async def google_drive_connect():
+async def google_drive_connect(user: User = Depends(require_user)):
     _ensure_google_drive_configured()
     client_id, _, redirect_uri, _ = _google_drive_settings()
     params = {
@@ -155,14 +155,21 @@ async def google_drive_connect():
         "access_type": "offline",
         "prompt": "consent",
     }
-    return RedirectResponse(f"{AUTH_BASE}?{urlencode(params)}")
+    return cloud_oauth_redirect(AUTH_BASE, params, "google_drive", user)
 
 
 @router.get("/auth/google-drive/callback")
-async def google_drive_callback(code: str = "", error: str = "", db: AsyncSession = Depends(get_db)):
+async def google_drive_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
+):
     _ensure_google_drive_configured()
     client_id, client_secret, redirect_uri, frontend_url = _google_drive_settings()
-    if error or not code:
+    if error or not code or not valid_cloud_oauth_state(request, "google_drive", user, state):
         return RedirectResponse(f"{frontend_url}?google_drive=error")
 
     async with httpx.AsyncClient(timeout=60.0) as client:
@@ -184,7 +191,7 @@ async def google_drive_callback(code: str = "", error: str = "", db: AsyncSessio
     payload = response.json()
     access_token = payload.get("access_token", "")
     refresh_token = payload.get("refresh_token")
-    existing = await _get_token(db)
+    existing = await _get_token(db, user)
     if not refresh_token and not (existing and existing.refresh_token):
         return RedirectResponse(f"{frontend_url}?google_drive=error")
 
@@ -193,9 +200,9 @@ async def google_drive_callback(code: str = "", error: str = "", db: AsyncSessio
     if access_token:
         try:
             about = await _fetch_drive_json(access_token, "/about", params={"fields": "user"})
-            user = about.get("user") or {}
-            account_id = user.get("permissionId")
-            account_name = user.get("emailAddress") or user.get("displayName")
+            drive_user = about.get("user") or {}
+            account_id = drive_user.get("permissionId")
+            account_name = drive_user.get("emailAddress") or drive_user.get("displayName")
         except Exception:
             pass
 
@@ -208,6 +215,7 @@ async def google_drive_callback(code: str = "", error: str = "", db: AsyncSessio
     else:
         db.add(CloudToken(
             provider="google_drive",
+            user_id=user.id,
             access_token=access_token,
             refresh_token=refresh_token,
             account_id=account_id,
@@ -215,13 +223,15 @@ async def google_drive_callback(code: str = "", error: str = "", db: AsyncSessio
         ))
 
     await db.commit()
-    return RedirectResponse(f"{frontend_url}?google_drive=connected")
+    redirect = RedirectResponse(f"{frontend_url}?google_drive=connected")
+    redirect.delete_cookie("vidsearch_google_drive_oauth_state", path="/")
+    return redirect
 
 
 @router.get("/auth/google-drive/status")
-async def google_drive_status(db: AsyncSession = Depends(get_db)):
+async def google_drive_status(db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     client_id, client_secret, _, _ = _google_drive_settings()
-    token = await _get_token(db)
+    token = await _get_token(db, user)
     if not token:
         return {"connected": False, "configured": bool(client_id and client_secret)}
     return {
@@ -233,8 +243,8 @@ async def google_drive_status(db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/auth/google-drive/disconnect")
-async def google_drive_disconnect(db: AsyncSession = Depends(get_db)):
-    token = await _get_token(db)
+async def google_drive_disconnect(db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
+    token = await _get_token(db, user)
     if token:
         await db.delete(token)
         await db.commit()
@@ -246,9 +256,10 @@ async def list_google_drive_files(
     folder_id: str = Query("root"),
     page_token: str = Query(""),
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
 ):
     _ensure_google_drive_configured()
-    _, access_token = await _get_access_token_or_401(db)
+    _, access_token = await _get_access_token_or_401(db, user)
 
     parent = _escape_drive_query_value(folder_id or "root")
     query = f"'{parent}' in parents and trashed = false"
@@ -444,12 +455,14 @@ async def post_analyze_google_drive(
     note: str = Form(""),
     folder_id: str = Form(""),
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
 ):
     _ensure_google_drive_configured()
-    token, _ = await _get_access_token_or_401(db)
-    folder = await _get_folder_or_400(db, folder_id)
+    token, _ = await _get_access_token_or_401(db, user)
+    folder = await _get_folder_or_400(db, folder_id, user)
 
     video = Video(
+        user_id=user.id,
         filename=_safe_drive_filename(filename, f"google-drive-{file_id}.mp4"),
         folder_id=folder.id if folder else None,
         filesize=0,

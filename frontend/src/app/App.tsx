@@ -5,10 +5,10 @@ import { AnalysisSidebar } from "./components/AnalysisSidebar";
 import { VideoDetailModal } from "./components/VideoDetailModal";
 import { VideoLibrary } from "./components/VideoLibrary";
 import { ClipDraftTray } from "./components/ClipDraftTray";
-import type { Video, AnalysisStatus, Segment, Folder, ClipDraft, ClipLibrary, ClipLibraryItem, ClipRange } from "./types";
+import type { Video, AnalysisStatus, Segment, Folder, ClipDraft, ClipLibrary, ClipLibraryItem, ClipRange, CurrentUser } from "./types";
 import { Logo } from "./components/Logo";
 import { Input } from "./components/ui/input";
-import { Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { LogOut, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { motion } from "motion/react";
 
 interface CloudStatus {
@@ -43,11 +43,32 @@ export default function App() {
   const [selectedFolderId, setSelectedFolderId] = useState<string>("all");
   const [dropboxStatus, setDropboxStatus] = useState<CloudStatus | null>(null);
   const [googleDriveStatus, setGoogleDriveStatus] = useState<CloudStatus | null>(null);
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const pollingRefs = useRef<Record<string, ReturnType<typeof setInterval>>>({});
   const uploadFolderId = selectedFolderId === "all" || selectedFolderId === "unfiled" ? null : selectedFolderId;
 
+  const fetchCurrentUser = useCallback(() => {
+    fetch(`${API_BASE}/auth/me`)
+      .then(res => res.json())
+      .then((data: { user: CurrentUser | null }) => {
+        setCurrentUser(data.user);
+        setAuthReady(true);
+      })
+      .catch(() => setAuthReady(true));
+  }, []);
+
+  useEffect(() => {
+    fetchCurrentUser();
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("auth")) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, [fetchCurrentUser]);
+
   // 초기 진입 시 분석 완료된 영상 목록을 가져온다.
   const loadVideos = useCallback(() => {
+    if (!currentUser) return;
     const params = selectedFolderId === "all" ? "" : `?folder_id=${encodeURIComponent(selectedFolderId)}`;
     fetch(`${API_BASE}/videos${params}`)
       .then(res => res.json())
@@ -64,22 +85,24 @@ export default function App() {
         setVideos(loaded);
       })
       .catch(() => {});
-  }, [selectedFolderId]);
+  }, [currentUser, selectedFolderId]);
 
   const loadFolders = useCallback(() => {
+    if (!currentUser) return;
     fetch(`${API_BASE}/folders`)
       .then(res => res.json())
       .then((data: Folder[]) => setFolders(data))
       .catch(() => {});
-  }, []);
+  }, [currentUser]);
 
   const loadClipLibraries = useCallback(() => {
+    if (!currentUser) return;
     const params = selectedFolderId === "all" ? "" : `?folder_id=${encodeURIComponent(selectedFolderId)}`;
     fetch(`${API_BASE}/clip-libraries${params}`)
       .then(res => res.json())
       .then((data: ClipLibrary[]) => setClipLibraries(data))
       .catch(() => {});
-  }, [selectedFolderId]);
+  }, [currentUser, selectedFolderId]);
 
   useEffect(() => {
     loadVideos();
@@ -95,18 +118,20 @@ export default function App() {
 
   // Dropbox 버튼 상태와 계정명을 그리기 위한 상태 조회다.
   const fetchDropboxStatus = useCallback(() => {
+    if (!currentUser) return;
     fetch(`${API_BASE}/auth/dropbox/status`)
       .then(res => res.json())
       .then((data: CloudStatus) => setDropboxStatus(data))
       .catch(() => {});
-  }, []);
+  }, [currentUser]);
 
   const fetchGoogleDriveStatus = useCallback(() => {
+    if (!currentUser) return;
     fetch(`${API_BASE}/auth/google-drive/status`)
       .then(res => res.json())
       .then((data: CloudStatus) => setGoogleDriveStatus(data))
       .catch(() => {});
-  }, []);
+  }, [currentUser]);
 
   useEffect(() => {
     fetchDropboxStatus();
@@ -123,7 +148,7 @@ export default function App() {
 
   useEffect(() => {
     const query = searchQuery.trim();
-    if (!query) {
+    if (!currentUser || !query) {
       setSearchResults(null);
       setSearchError(null);
       return;
@@ -175,7 +200,7 @@ export default function App() {
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [searchQuery, selectedFolderId]);
+  }, [currentUser, searchQuery, selectedFolderId]);
 
   const updateVideo = useCallback((id: string, patch: Partial<Video>) => {
     setVideos(prev => prev.map(v => v.id === id ? { ...v, ...patch } : v));
@@ -543,6 +568,20 @@ export default function App() {
     }
   }, [searchResults, videos]);
 
+  const handleLogout = useCallback(async () => {
+    await fetch(`${API_BASE}/auth/logout`, { method: "POST" });
+    setCurrentUser(null);
+    setVideos([]);
+    setClipLibraries([]);
+    setClipDrafts([]);
+    setSearchResults(null);
+    setSearchQuery("");
+    setFolders([]);
+    setSelectedFolderId("all");
+    setDropboxStatus(null);
+    setGoogleDriveStatus(null);
+  }, []);
+
   const isUploading = videos.some(v =>
     ['uploading', 'extracting', 'transcribing'].includes(v.status)
   );
@@ -561,6 +600,41 @@ export default function App() {
       ]),
     ].some(value => (value ?? "").toLowerCase().includes(query));
   });
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-background text-foreground">
+        <div className="flex min-h-screen items-center justify-center">
+          <div className="h-10 w-10 rounded-full border-2 border-primary/30 border-t-primary animate-spin" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen bg-background text-foreground">
+        <div className="flex min-h-screen flex-col items-center justify-center px-6">
+          <div className="mb-8">
+            <Logo />
+          </div>
+          <div className="w-full max-w-sm border border-border bg-card px-6 py-7">
+            <h1 className="mb-2 text-2xl font-semibold">로그인</h1>
+            <p className="mb-6 text-sm text-muted-foreground">
+              Google 계정으로 VidSearch 라이브러리에 접속합니다.
+            </p>
+            <button
+              onClick={() => { window.location.href = `${API_BASE}/auth/google/login`; }}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium transition-colors hover:bg-muted"
+            >
+              <span className="text-base font-semibold">G</span>
+              Google로 계속하기
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -595,6 +669,30 @@ export default function App() {
               onGoogleDriveStatusChange={fetchGoogleDriveStatus}
               disabled={isUploading}
             />
+            <div className="flex items-center gap-2 border-l border-border pl-4">
+              {currentUser.picture_url ? (
+                <img
+                  src={currentUser.picture_url}
+                  alt=""
+                  className="h-8 w-8 rounded-full"
+                />
+              ) : (
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-muted text-xs font-medium">
+                  {(currentUser.name || currentUser.email).slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div className="hidden max-w-[160px] text-right text-xs md:block">
+                <div className="truncate text-foreground">{currentUser.name || currentUser.email}</div>
+                <div className="truncate text-muted-foreground">{currentUser.email}</div>
+              </div>
+              <button
+                onClick={handleLogout}
+                className="flex h-8 w-8 items-center justify-center rounded border border-border hover:bg-muted"
+                title="로그아웃"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </motion.header>

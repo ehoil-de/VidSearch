@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends, Form
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import Text, cast, or_, select
@@ -15,7 +15,8 @@ from sqlalchemy.orm import selectinload
 from backend.worker.worker import analyze_video
 from backend.worker.services.analysis import analyze_clip_library, analyze_clip_text
 from backend.db.database import get_db, AsyncSessionLocal
-from backend.db.models import Clip, ClipLibrary, ClipLibraryItem, Folder, Video, Segment, Summary
+from backend.db.models import Clip, ClipLibrary, ClipLibraryItem, Folder, User, Video, Segment, Summary
+from backend.api.auth import require_user, router as auth_router
 from backend.api.dropbox import router as dropbox_router
 from backend.api.google_drive import router as google_drive_router
 
@@ -26,14 +27,15 @@ app.add_middleware(
     allow_origins=["http://localhost:5173"],
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
 
 app.include_router(dropbox_router)
 app.include_router(google_drive_router)
+app.include_router(auth_router)
 
 IMAGES_DIR = Path(__file__).parent.parent / "uploads" / "images"
 IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/images", StaticFiles(directory=str(IMAGES_DIR)), name="images")
 
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 UPLOAD_DIR = Path("/tmp/vidsearch")
@@ -42,6 +44,17 @@ METADATA_DIR = Path(__file__).parent.parent / "uploads" / "metadata"
 AUDIO_DIR = Path(__file__).parent.parent / "uploads" / "audio"
 TRANSCRIPTS_DIR = Path(__file__).parent.parent / "uploads" / "transcripts"
 UPLOAD_CHUNK_SIZE = 1024 * 1024
+
+
+@app.api_route("/images/{filename}", methods=["GET", "HEAD"])
+async def get_image(filename: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
+    video = (await db.execute(
+        select(Video.id).where(Video.thumbnail_url == f"/images/{filename}", Video.user_id == user.id)
+    )).scalar_one_or_none()
+    image_path = IMAGES_DIR / filename
+    if video is None or not image_path.is_file():
+        raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
+    return FileResponse(image_path)
 
 
 class ClipCreate(BaseModel):
@@ -218,12 +231,12 @@ async def _parse_optional_uuid(value: str | None, field_name: str) -> uuid.UUID 
         raise HTTPException(status_code=400, detail=f"{field_name} 형식이 올바르지 않습니다.")
 
 
-async def _get_folder_or_400(db: AsyncSession, folder_id: str | None) -> Folder | None:
+async def _get_folder_or_400(db: AsyncSession, folder_id: str | None, user: User) -> Folder | None:
     folder_uuid = await _parse_optional_uuid(folder_id, "folder_id")
     if folder_uuid is None:
         return None
     folder = await db.get(Folder, folder_uuid)
-    if not folder:
+    if not folder or folder.user_id != user.id:
         raise HTTPException(status_code=400, detail="folder_id를 찾을 수 없습니다.")
     return folder
 
@@ -331,21 +344,23 @@ async def _would_create_folder_cycle(db: AsyncSession, folder_id: uuid.UUID, par
 
 
 @app.get("/folders")
-async def get_folders(db: AsyncSession = Depends(get_db)):
+async def get_folders(db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     folders = (await db.execute(
-        select(Folder).order_by(Folder.parent_id.nullsfirst(), Folder.sort_order, Folder.name)
+        select(Folder)
+        .where(Folder.user_id == user.id)
+        .order_by(Folder.parent_id.nullsfirst(), Folder.sort_order, Folder.name)
     )).scalars().all()
     return [_serialize_folder(folder) for folder in folders]
 
 
 @app.post("/folders")
-async def create_folder(payload: FolderCreate, db: AsyncSession = Depends(get_db)):
+async def create_folder(payload: FolderCreate, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="폴더 이름을 입력하세요.")
 
-    parent = await _get_folder_or_400(db, payload.parent_id)
-    folder = Folder(name=name, parent_id=parent.id if parent else None)
+    parent = await _get_folder_or_400(db, payload.parent_id, user)
+    folder = Folder(user_id=user.id, name=name, parent_id=parent.id if parent else None)
     db.add(folder)
     await db.commit()
     await db.refresh(folder)
@@ -353,10 +368,10 @@ async def create_folder(payload: FolderCreate, db: AsyncSession = Depends(get_db
 
 
 @app.patch("/folders/{folder_id}")
-async def update_folder(folder_id: str, payload: FolderUpdate, db: AsyncSession = Depends(get_db)):
+async def update_folder(folder_id: str, payload: FolderUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     folder_uuid = await _parse_optional_uuid(folder_id, "folder_id")
     folder = await db.get(Folder, folder_uuid) if folder_uuid else None
-    if not folder:
+    if not folder or folder.user_id != user.id:
         raise HTTPException(status_code=404, detail="folder_id를 찾을 수 없습니다.")
 
     if payload.name is not None:
@@ -367,8 +382,10 @@ async def update_folder(folder_id: str, payload: FolderUpdate, db: AsyncSession 
 
     if payload.parent_id is not None:
         parent_uuid = await _parse_optional_uuid(payload.parent_id, "parent_id")
-        if parent_uuid is not None and not await db.get(Folder, parent_uuid):
-            raise HTTPException(status_code=400, detail="parent_id를 찾을 수 없습니다.")
+        if parent_uuid is not None:
+            parent = await db.get(Folder, parent_uuid)
+            if not parent or parent.user_id != user.id:
+                raise HTTPException(status_code=400, detail="parent_id를 찾을 수 없습니다.")
         if await _would_create_folder_cycle(db, folder.id, parent_uuid):
             raise HTTPException(status_code=400, detail="폴더를 자기 자신 또는 하위 폴더로 이동할 수 없습니다.")
         folder.parent_id = parent_uuid
@@ -382,10 +399,10 @@ async def update_folder(folder_id: str, payload: FolderUpdate, db: AsyncSession 
 
 
 @app.delete("/folders/{folder_id}")
-async def delete_folder(folder_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_folder(folder_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     folder_uuid = await _parse_optional_uuid(folder_id, "folder_id")
     folder = await db.get(Folder, folder_uuid) if folder_uuid else None
-    if not folder:
+    if not folder or folder.user_id != user.id:
         raise HTTPException(status_code=404, detail="folder_id를 찾을 수 없습니다.")
 
     await db.delete(folder)
@@ -504,13 +521,15 @@ async def post_analyze_video(
     note: str = Form(""),
     folder_id: str = Form(""),
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
 ):
     ext = Path(file.filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"지원하지 않는 파일 형식입니다: {ext}")
 
-    folder = await _get_folder_or_400(db, folder_id)
+    folder = await _get_folder_or_400(db, folder_id, user)
     video = Video(
+        user_id=user.id,
         filename=file.filename,
         folder_id=folder.id if folder else None,
         filesize=0,
@@ -547,14 +566,14 @@ async def post_analyze_video(
 # 작성일: 2026-04-27
 # ==========================================
 @app.get("/videos/{video_id}/status")
-async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
+async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         vid_uuid = uuid.UUID(video_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     video = await db.get(Video, vid_uuid)
-    if not video:
+    if not video or video.user_id != user.id:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     if video.status == "completed":
@@ -589,11 +608,11 @@ async def get_video_status(video_id: str, db: AsyncSession = Depends(get_db)):
 # 작성일: 2026-04-27
 # ==========================================
 @app.get("/videos")
-async def get_videos(folder_id: str = "", db: AsyncSession = Depends(get_db)):
+async def get_videos(folder_id: str = "", db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     folder_uuid = None if folder_id == "unfiled" else await _parse_optional_uuid(folder_id, "folder_id")
     stmt = (
         select(Video)
-        .where(Video.status == "completed")
+        .where(Video.status == "completed", Video.user_id == user.id)
         .options(selectinload(Video.segments), selectinload(Video.summary))
         .order_by(Video.created_at.desc())
     )
@@ -619,7 +638,7 @@ async def get_videos(folder_id: str = "", db: AsyncSession = Depends(get_db)):
 
 
 @app.get("/videos/{video_id}")
-async def get_video(video_id: str, db: AsyncSession = Depends(get_db)):
+async def get_video(video_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         vid_uuid = uuid.UUID(video_id)
     except ValueError:
@@ -627,7 +646,7 @@ async def get_video(video_id: str, db: AsyncSession = Depends(get_db)):
 
     video = (await db.execute(
         select(Video)
-        .where(Video.id == vid_uuid)
+        .where(Video.id == vid_uuid, Video.user_id == user.id)
         .options(selectinload(Video.segments), selectinload(Video.summary))
     )).scalar_one_or_none()
     if not video:
@@ -641,7 +660,7 @@ async def get_video(video_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @app.get("/search")
-async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(get_db)):
+async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     query = q.strip()
     if not query:
         return []
@@ -655,7 +674,7 @@ async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(
         .select_from(Video)
         .outerjoin(Segment, Segment.video_id == Video.id)
         .outerjoin(Summary, Summary.video_id == Video.id)
-        .where(Video.status == "completed")
+        .where(Video.status == "completed", Video.user_id == user.id)
         .where(or_(
             Video.filename.ilike(pattern),
             Segment.text.ilike(pattern),
@@ -752,29 +771,30 @@ async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(
 
 
 @app.get("/videos/{video_id}/clips")
-async def get_video_clips(video_id: str, db: AsyncSession = Depends(get_db)):
+async def get_video_clips(video_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         vid_uuid = uuid.UUID(video_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     video = await db.get(Video, vid_uuid)
-    if not video:
+    if not video or video.user_id != user.id:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     clips = (await db.execute(
         select(Clip)
-        .where(Clip.video_id == vid_uuid)
+        .where(Clip.video_id == vid_uuid, Clip.user_id == user.id)
         .order_by(Clip.start_time, Clip.created_at)
     )).scalars().all()
     return [_serialize_clip(clip) for clip in clips]
 
 
 @app.get("/clips")
-async def get_clips(folder_id: str = "", db: AsyncSession = Depends(get_db)):
+async def get_clips(folder_id: str = "", db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     folder_uuid = None if folder_id == "unfiled" else await _parse_optional_uuid(folder_id, "folder_id")
     stmt = (
         select(Clip)
+        .where(Clip.user_id == user.id)
         .options(selectinload(Clip.video))
         .order_by(Clip.created_at.desc())
     )
@@ -788,10 +808,11 @@ async def get_clips(folder_id: str = "", db: AsyncSession = Depends(get_db)):
 
 
 @app.get("/clip-libraries")
-async def get_clip_libraries(folder_id: str = "", db: AsyncSession = Depends(get_db)):
+async def get_clip_libraries(folder_id: str = "", db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     folder_uuid = None if folder_id == "unfiled" else await _parse_optional_uuid(folder_id, "folder_id")
     stmt = (
         select(ClipLibrary)
+        .where(ClipLibrary.user_id == user.id)
         .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
         .order_by(ClipLibrary.created_at.desc())
     )
@@ -805,11 +826,11 @@ async def get_clip_libraries(folder_id: str = "", db: AsyncSession = Depends(get
 
 
 @app.post("/clip-libraries")
-async def create_clip_library(payload: ClipLibraryCreate, db: AsyncSession = Depends(get_db)):
+async def create_clip_library(payload: ClipLibraryCreate, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     if not payload.items:
         raise HTTPException(status_code=400, detail="클립 라이브러리에 담을 구간을 선택하세요.")
 
-    folder = await _get_folder_or_400(db, payload.folder_id)
+    folder = await _get_folder_or_400(db, payload.folder_id, user)
     draft_items: list[tuple[Video, Summary | None, ClipLibraryDraftItem, str, dict]] = []
     for draft in payload.items:
         try:
@@ -822,7 +843,7 @@ async def create_clip_library(payload: ClipLibraryCreate, db: AsyncSession = Dep
 
         video = (await db.execute(
             select(Video)
-            .where(Video.id == vid_uuid)
+            .where(Video.id == vid_uuid, Video.user_id == user.id)
             .options(selectinload(Video.summary))
         )).scalar_one_or_none()
         if not video:
@@ -891,6 +912,7 @@ async def create_clip_library(payload: ClipLibraryCreate, db: AsyncSession = Dep
         title = description[:40] if description else "클립 라이브러리"
 
     library = ClipLibrary(
+        user_id=user.id,
         folder_id=folder.id if folder else None,
         title=title,
         description=description,
@@ -921,10 +943,10 @@ async def create_clip_library(payload: ClipLibraryCreate, db: AsyncSession = Dep
 
 
 @app.delete("/clip-libraries/{library_id}")
-async def delete_clip_library(library_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_clip_library(library_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     library_uuid = await _parse_optional_uuid(library_id, "library_id")
     library = await db.get(ClipLibrary, library_uuid) if library_uuid else None
-    if not library:
+    if not library or library.user_id != user.id:
         raise HTTPException(status_code=404, detail="library_id를 찾을 수 없습니다.")
 
     await db.delete(library)
@@ -933,11 +955,11 @@ async def delete_clip_library(library_id: str, db: AsyncSession = Depends(get_db
 
 
 @app.patch("/clip-libraries/{library_id}")
-async def update_clip_library(library_id: str, payload: ClipLibraryUpdate, db: AsyncSession = Depends(get_db)):
+async def update_clip_library(library_id: str, payload: ClipLibraryUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     library_uuid = await _parse_optional_uuid(library_id, "library_id")
     library = (await db.execute(
         select(ClipLibrary)
-        .where(ClipLibrary.id == library_uuid)
+        .where(ClipLibrary.id == library_uuid, ClipLibrary.user_id == user.id)
         .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
     )).scalar_one_or_none() if library_uuid else None
     if not library:
@@ -962,12 +984,12 @@ async def update_clip_library(library_id: str, payload: ClipLibraryUpdate, db: A
 
 
 @app.delete("/clip-libraries/{library_id}/items/{item_id}")
-async def delete_clip_library_item(library_id: str, item_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_clip_library_item(library_id: str, item_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     library_uuid = await _parse_optional_uuid(library_id, "library_id")
     item_uuid = await _parse_optional_uuid(item_id, "item_id")
     library = (await db.execute(
         select(ClipLibrary)
-        .where(ClipLibrary.id == library_uuid)
+        .where(ClipLibrary.id == library_uuid, ClipLibrary.user_id == user.id)
         .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
     )).scalar_one_or_none() if library_uuid else None
     if not library:
@@ -996,11 +1018,11 @@ async def delete_clip_library_item(library_id: str, item_id: str, db: AsyncSessi
 
 
 @app.patch("/clip-libraries/{library_id}/items/order")
-async def reorder_clip_library_items(library_id: str, payload: ClipLibraryItemOrder, db: AsyncSession = Depends(get_db)):
+async def reorder_clip_library_items(library_id: str, payload: ClipLibraryItemOrder, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     library_uuid = await _parse_optional_uuid(library_id, "library_id")
     library = (await db.execute(
         select(ClipLibrary)
-        .where(ClipLibrary.id == library_uuid)
+        .where(ClipLibrary.id == library_uuid, ClipLibrary.user_id == user.id)
         .options(selectinload(ClipLibrary.items).selectinload(ClipLibraryItem.video))
     )).scalar_one_or_none() if library_uuid else None
     if not library:
@@ -1026,13 +1048,13 @@ async def reorder_clip_library_items(library_id: str, payload: ClipLibraryItemOr
 
 
 @app.patch("/clip-libraries/{library_id}/folder")
-async def move_clip_library_to_folder(library_id: str, payload: FolderMove, db: AsyncSession = Depends(get_db)):
+async def move_clip_library_to_folder(library_id: str, payload: FolderMove, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     library_uuid = await _parse_optional_uuid(library_id, "library_id")
     library = await db.get(ClipLibrary, library_uuid) if library_uuid else None
-    if not library:
+    if not library or library.user_id != user.id:
         raise HTTPException(status_code=404, detail="library_id를 찾을 수 없습니다.")
 
-    folder = await _get_folder_or_400(db, payload.folder_id)
+    folder = await _get_folder_or_400(db, payload.folder_id, user)
     library.folder_id = folder.id if folder else None
     await db.commit()
     await db.refresh(library)
@@ -1040,7 +1062,7 @@ async def move_clip_library_to_folder(library_id: str, payload: FolderMove, db: 
 
 
 @app.post("/clips")
-async def create_clip(payload: ClipCreate, db: AsyncSession = Depends(get_db)):
+async def create_clip(payload: ClipCreate, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         vid_uuid = uuid.UUID(payload.video_id)
     except ValueError:
@@ -1050,15 +1072,16 @@ async def create_clip(payload: ClipCreate, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=400, detail="클립 시작/종료 시간이 올바르지 않습니다.")
 
     video = await db.get(Video, vid_uuid)
-    if not video:
+    if not video or video.user_id != user.id:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     if video.duration is not None and payload.end_time > video.duration + 0.5:
         raise HTTPException(status_code=400, detail="클립 종료 시간이 영상 길이를 초과합니다.")
 
-    folder = await _get_folder_or_400(db, payload.folder_id)
+    folder = await _get_folder_or_400(db, payload.folder_id, user)
     transcript_text = await _collect_clip_transcript(db, vid_uuid, payload.start_time, payload.end_time)
     clip = Clip(
+        user_id=user.id,
         video_id=vid_uuid,
         folder_id=folder.id if folder else video.folder_id,
         start_time=payload.start_time,
@@ -1072,7 +1095,7 @@ async def create_clip(payload: ClipCreate, db: AsyncSession = Depends(get_db)):
 
 
 @app.get("/clips/{clip_id}")
-async def get_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
+async def get_clip(clip_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         clip_uuid = uuid.UUID(clip_id)
     except ValueError:
@@ -1080,7 +1103,7 @@ async def get_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
 
     clip = (await db.execute(
         select(Clip)
-        .where(Clip.id == clip_uuid)
+        .where(Clip.id == clip_uuid, Clip.user_id == user.id)
         .options(selectinload(Clip.video))
     )).scalar_one_or_none()
     if not clip:
@@ -1093,6 +1116,7 @@ async def generate_clip_library_item(
     clip_id: str,
     payload: ClipGenerate,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
 ):
     try:
         clip_uuid = uuid.UUID(clip_id)
@@ -1100,7 +1124,7 @@ async def generate_clip_library_item(
         raise HTTPException(status_code=404, detail="clip_id를 찾을 수 없습니다.")
 
     clip = await db.get(Clip, clip_uuid)
-    if not clip:
+    if not clip or clip.user_id != user.id:
         raise HTTPException(status_code=404, detail="clip_id를 찾을 수 없습니다.")
 
     transcript_text = clip.transcript_text or await _collect_clip_transcript(
@@ -1140,6 +1164,7 @@ async def generate_clip_library_item(
 async def generate_clip_collection_library_item(
     payload: ClipCollectionGenerate,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
 ):
     try:
         vid_uuid = uuid.UUID(payload.video_id)
@@ -1147,12 +1172,12 @@ async def generate_clip_collection_library_item(
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     video = await db.get(Video, vid_uuid)
-    if not video:
+    if not video or video.user_id != user.id:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     clips = (await db.execute(
         select(Clip)
-        .where(Clip.video_id == vid_uuid)
+        .where(Clip.video_id == vid_uuid, Clip.user_id == user.id)
         .order_by(Clip.start_time, Clip.created_at)
     )).scalars().all()
     if not clips:
@@ -1170,7 +1195,7 @@ async def generate_clip_collection_library_item(
     if not transcript_text:
         raise HTTPException(status_code=400, detail="생성에 사용할 클립 자막이 없습니다.")
 
-    folder = await _get_folder_or_400(db, payload.folder_id)
+    folder = await _get_folder_or_400(db, payload.folder_id, user)
     description = payload.description.strip()
     title = ""
     keywords: list[str] = []
@@ -1195,6 +1220,7 @@ async def generate_clip_collection_library_item(
         title = description[:40]
 
     library_clip = Clip(
+        user_id=user.id,
         video_id=vid_uuid,
         folder_id=folder.id if folder else (clips[0].folder_id or video.folder_id),
         start_time=min(clip.start_time for clip in clips),
@@ -1226,14 +1252,14 @@ async def generate_clip_collection_library_item(
 
 
 @app.delete("/clips/{clip_id}")
-async def delete_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_clip(clip_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         clip_uuid = uuid.UUID(clip_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="clip_id를 찾을 수 없습니다.")
 
     clip = await db.get(Clip, clip_uuid)
-    if not clip:
+    if not clip or clip.user_id != user.id:
         raise HTTPException(status_code=404, detail="clip_id를 찾을 수 없습니다.")
 
     await db.delete(clip)
@@ -1242,17 +1268,17 @@ async def delete_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @app.patch("/videos/{video_id}/folder")
-async def move_video_to_folder(video_id: str, payload: FolderMove, db: AsyncSession = Depends(get_db)):
+async def move_video_to_folder(video_id: str, payload: FolderMove, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         vid_uuid = uuid.UUID(video_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     video = await db.get(Video, vid_uuid)
-    if not video:
+    if not video or video.user_id != user.id:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
-    folder = await _get_folder_or_400(db, payload.folder_id)
+    folder = await _get_folder_or_400(db, payload.folder_id, user)
     video.folder_id = folder.id if folder else None
     await db.commit()
     await db.refresh(video)
@@ -1260,17 +1286,17 @@ async def move_video_to_folder(video_id: str, payload: FolderMove, db: AsyncSess
 
 
 @app.patch("/clips/{clip_id}/folder")
-async def move_clip_to_folder(clip_id: str, payload: FolderMove, db: AsyncSession = Depends(get_db)):
+async def move_clip_to_folder(clip_id: str, payload: FolderMove, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         clip_uuid = uuid.UUID(clip_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="clip_id를 찾을 수 없습니다.")
 
     clip = await db.get(Clip, clip_uuid)
-    if not clip:
+    if not clip or clip.user_id != user.id:
         raise HTTPException(status_code=404, detail="clip_id를 찾을 수 없습니다.")
 
-    folder = await _get_folder_or_400(db, payload.folder_id)
+    folder = await _get_folder_or_400(db, payload.folder_id, user)
     clip.folder_id = folder.id if folder else None
     await db.commit()
     await db.refresh(clip)
@@ -1290,14 +1316,14 @@ async def move_clip_to_folder(clip_id: str, payload: FolderMove, db: AsyncSessio
 # 작성일: 2026-04-26
 # ==========================================
 @app.delete("/videos/{video_id}")
-async def delete_video(video_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_video(video_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     try:
         vid_uuid = uuid.UUID(video_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     video = await db.get(Video, vid_uuid)
-    if not video:
+    if not video or video.user_id != user.id:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
     await db.delete(video)

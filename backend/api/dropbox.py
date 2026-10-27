@@ -8,13 +8,14 @@ import dropbox
 import dropbox.files
 import httpx
 from dropbox.exceptions import ApiError, AuthError
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import AsyncSessionLocal, get_db
-from backend.db.models import CloudToken, Folder, Segment, Summary, Video
+from backend.db.models import CloudToken, Folder, Segment, Summary, User, Video
+from backend.api.auth import cloud_oauth_redirect, require_user, valid_cloud_oauth_state
 from backend.worker.worker import analyze_video
 
 UPLOAD_DIR = Path("/tmp/vidsearch")
@@ -31,7 +32,7 @@ def _dropbox_settings() -> tuple[str, str, str, str]:
     return (
         os.getenv("Dropbox_App_Key", ""),
         os.getenv("Dropbox_App_Secret", ""),
-        os.getenv("DROPBOX_REDIRECT_URI", "http://localhost:8000/auth/dropbox/callback"),
+        os.getenv("DROPBOX_REDIRECT_URI", "http://localhost:5173/api/auth/dropbox/callback"),
         os.getenv("FRONTEND_URL", "http://localhost:5173"),
     )
 
@@ -57,13 +58,13 @@ def _make_dbx(refresh_token: str) -> dropbox.Dropbox:
 
 
 # 현재 MVP는 provider 기준으로 토큰 1개만 관리한다.
-async def _get_token(db: AsyncSession) -> CloudToken | None:
+async def _get_token(db: AsyncSession, user: User) -> CloudToken | None:
     return (await db.execute(
-        select(CloudToken).where(CloudToken.provider == "dropbox")
+        select(CloudToken).where(CloudToken.provider == "dropbox", CloudToken.user_id == user.id)
     )).scalar_one_or_none()
 
 
-async def _get_folder_or_400(db: AsyncSession, folder_id: str) -> Folder | None:
+async def _get_folder_or_400(db: AsyncSession, folder_id: str, user: User) -> Folder | None:
     if not folder_id.strip():
         return None
     try:
@@ -71,7 +72,7 @@ async def _get_folder_or_400(db: AsyncSession, folder_id: str) -> Folder | None:
     except ValueError:
         raise HTTPException(status_code=400, detail="folder_id 형식이 올바르지 않습니다.")
     folder = await db.get(Folder, folder_uuid)
-    if not folder:
+    if not folder or folder.user_id != user.id:
         raise HTTPException(status_code=400, detail="folder_id를 찾을 수 없습니다.")
     return folder
 
@@ -87,26 +88,36 @@ def _cleanup_analysis_artifacts(stem: str) -> None:
 
 
 @router.get("/auth/dropbox/connect")
-async def dropbox_connect():
+async def dropbox_connect(user: User = Depends(require_user)):
     # 사용자를 Dropbox OAuth 승인 페이지로 보낸다.
     _ensure_dropbox_configured()
     app_key, _, redirect_uri, _ = _dropbox_settings()
-    auth_url = (
-        f"https://www.dropbox.com/oauth2/authorize"
-        f"?client_id={app_key}"
-        f"&response_type=code"
-        f"&redirect_uri={redirect_uri}"
-        f"&token_access_type=offline"
+    return cloud_oauth_redirect(
+        "https://www.dropbox.com/oauth2/authorize",
+        {
+            "client_id": app_key,
+            "response_type": "code",
+            "redirect_uri": redirect_uri,
+            "token_access_type": "offline",
+        },
+        "dropbox",
+        user,
     )
-    return RedirectResponse(auth_url)
 
 
 @router.get("/auth/dropbox/callback")
-async def dropbox_callback(code: str = "", error: str = "", db: AsyncSession = Depends(get_db)):
+async def dropbox_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
+):
     # Dropbox가 돌려준 code를 access/refresh token으로 교환한다.
     _ensure_dropbox_configured()
     app_key, app_secret, redirect_uri, frontend_url = _dropbox_settings()
-    if error or not code:
+    if error or not code or not valid_cloud_oauth_state(request, "dropbox", user, state):
         return RedirectResponse(f"{frontend_url}?dropbox=error")
 
     async with httpx.AsyncClient() as client:
@@ -145,7 +156,7 @@ async def dropbox_callback(code: str = "", error: str = "", db: AsyncSession = D
 
     from datetime import datetime
 
-    existing = await _get_token(db)
+    existing = await _get_token(db, user)
     if existing:
         # 재연결 시 기존 토큰 레코드를 갱신한다.
         existing.access_token = access_token
@@ -156,6 +167,7 @@ async def dropbox_callback(code: str = "", error: str = "", db: AsyncSession = D
     else:
         db.add(CloudToken(
             provider="dropbox",
+            user_id=user.id,
             access_token=access_token,
             refresh_token=refresh_token,
             account_id=account_id,
@@ -163,14 +175,16 @@ async def dropbox_callback(code: str = "", error: str = "", db: AsyncSession = D
         ))
 
     await db.commit()
-    return RedirectResponse(f"{frontend_url}?dropbox=connected")
+    redirect = RedirectResponse(f"{frontend_url}?dropbox=connected")
+    redirect.delete_cookie("vidsearch_dropbox_oauth_state", path="/")
+    return redirect
 
 
 @router.get("/auth/dropbox/status")
-async def dropbox_status(db: AsyncSession = Depends(get_db)):
+async def dropbox_status(db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     # 프론트가 버튼 상태를 결정할 수 있게 연결 여부를 반환한다.
     app_key, app_secret, _, _ = _dropbox_settings()
-    token = await _get_token(db)
+    token = await _get_token(db, user)
     if not token:
         return {"connected": False, "configured": bool(app_key and app_secret)}
     return {
@@ -182,9 +196,9 @@ async def dropbox_status(db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/auth/dropbox/disconnect")
-async def dropbox_disconnect(db: AsyncSession = Depends(get_db)):
+async def dropbox_disconnect(db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     # 저장된 OAuth 토큰을 삭제해 연결을 해제한다.
-    token = await _get_token(db)
+    token = await _get_token(db, user)
     if token:
         await db.delete(token)
         await db.commit()
@@ -192,10 +206,10 @@ async def dropbox_disconnect(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/dropbox/files")
-async def list_dropbox_files(path: str = "", db: AsyncSession = Depends(get_db)):
+async def list_dropbox_files(path: str = "", db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     # Dropbox 폴더를 탐색하면서 분석 가능한 영상 확장자만 노출한다.
     _ensure_dropbox_configured()
-    token = await _get_token(db)
+    token = await _get_token(db, user)
     if not token or not token.refresh_token:
         raise HTTPException(status_code=401, detail="Dropbox가 연결되지 않았습니다.")
 
@@ -367,10 +381,11 @@ async def post_analyze_dropbox(
     note: str = Form(""),
     folder_id: str = Form(""),
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
 ):
     # Dropbox 경로를 Video 레코드로 등록하고 백그라운드 분석 작업을 시작한다.
     _ensure_dropbox_configured()
-    token = await _get_token(db)
+    token = await _get_token(db, user)
     if not token or not token.refresh_token:
         raise HTTPException(status_code=401, detail="Dropbox가 연결되지 않았습니다.")
 
@@ -378,9 +393,10 @@ async def post_analyze_dropbox(
     if ext not in VIDEO_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"지원하지 않는 파일 형식입니다: {ext}")
 
-    folder = await _get_folder_or_400(db, folder_id)
+    folder = await _get_folder_or_400(db, folder_id, user)
     filename = Path(dropbox_path).name
     video = Video(
+        user_id=user.id,
         filename=filename,
         folder_id=folder.id if folder else None,
         filesize=0,
