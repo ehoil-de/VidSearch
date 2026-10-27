@@ -12,6 +12,7 @@
 Implemented components:
 
 - `backend/api/main.py` — upload, status polling, listing, search, delete, image serving
+- `backend/api/auth.py` — Google login, hashed sessions, logout, shared authentication and cloud OAuth state validation
 - `backend/api/dropbox.py` — Dropbox OAuth, file listing, Dropbox analysis start
 - `backend/api/google_drive.py` — Google Drive OAuth, file listing, Google Drive analysis start
 - `backend/worker/worker.py` — async pipeline and CLI entry point
@@ -156,7 +157,7 @@ The current frontend creates these through `POST /clip-libraries` from the clip 
 |--------|------|-------------|
 | id | UUID PK | Unique identifier |
 | provider | TEXT | Cloud provider, currently `dropbox` or `google_drive` |
-| user_id | UUID nullable | Reserved for multi-user expansion |
+| user_id | UUID FK nullable | VidSearch owner; token access is scoped by owner and provider |
 | access_token | TEXT | Access token |
 | refresh_token | TEXT | Refresh token |
 | account_id | TEXT | Cloud account ID |
@@ -165,6 +166,8 @@ The current frontend creates these through `POST /clip-libraries` from the clip 
 | updated_at | TIMESTAMP | Updated time |
 
 ## Search Direction
+
+User and AuthSession models implement Google login and hashed session tokens. Videos, folders, clips, clip libraries, and cloud tokens reference their owners. APIs validate the current user before accessing resources or their segments, summaries, and library items. Thumbnail GET/HEAD requests validate the linked video's owner. Legacy rows without an owner are not automatically reassigned.
 
 Current search matches against:
 

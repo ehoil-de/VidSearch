@@ -123,7 +123,7 @@ The current version emphasizes:
 - search is still PostgreSQL `ILIKE` keyword matching, not semantic search
 - clip libraries reference original video timestamp ranges; share links and actual video segment export are not implemented yet
 - legacy `clips` APIs and tables remain for compatibility/cleanup, but the current frontend flow uses `clip_libraries`
-- token storage is still MVP-style single-user storage
+- Google login sessions scope videos, folders, clips, clip libraries, and cloud tokens to their owners; legacy rows with no owner are not reassigned automatically
 
 ---
 
@@ -158,6 +158,8 @@ Both binaries must be available in `PATH`.
 
 Create `.env` based on `.env.example`.
 
+Set `GOOGLE_AUTH_CLIENT_ID` / `GOOGLE_AUTH_CLIENT_SECRET` for VidSearch login and `GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET` for Drive access. Register the respective callback URLs from `.env.example`. Start login and cloud connections through `localhost:5173`, where Vite proxies `/api` to the backend. Cloud callbacks validate provider-specific state and the current user.
+
 ### 4. Run database migrations
 
 ```bash
@@ -182,6 +184,8 @@ Detailed targets:
 make test-backend
 make test-frontend
 ```
+
+Run `make test-backend-report` to execute backend tests and generate `reports/backend/index.html`, `results.json`, and `test-output.log`. The HTML includes result filters, search, error details, and print/PDF export. Failed runs also produce reports and return a nonzero exit code. Generated reports are ignored by Git and overwritten on each run. Pass rate is not code coverage. The ownership tests use SQLite and replace external calls; live PostgreSQL, OAuth, AI, and AWS integration require separate verification.
 
 ### 7. Run the worker directly
 

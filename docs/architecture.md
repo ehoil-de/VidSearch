@@ -12,6 +12,7 @@
 구현된 구성요소:
 
 - `backend/api/main.py` — 업로드, 분석 상태 폴링, 썸네일 서빙 API
+- `backend/api/auth.py` — Google 로그인, 세션·로그아웃, 공통 사용자 인증 및 클라우드 OAuth state 검증
 - `backend/api/dropbox.py` — Dropbox OAuth, 파일 목록, Dropbox 분석 시작 API
 - `backend/api/google_drive.py` — Google Drive OAuth, 파일 목록, Google Drive 분석 시작 API
 - `backend/worker/worker.py` — async 파이프라인 함수 및 CLI 엔트리포인트
@@ -173,7 +174,7 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 |------|------|------|
 | id | UUID PK | 고유 식별자 |
 | provider | TEXT | 클라우드 제공자 (`dropbox`, `google_drive`) |
-| user_id | UUID nullable | 멀티유저 확장 대비용, 현재는 미사용 |
+| user_id | UUID FK nullable | 연결한 VidSearch 사용자, provider와 함께 토큰 조회 범위 제한 |
 | access_token | TEXT | 현재 access token |
 | refresh_token | TEXT | refresh token |
 | account_id | TEXT | 클라우드 계정 식별자 |
@@ -183,7 +184,8 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 
 ### 확장 계획
 
-- **users 테이블**: 로그인 기능 추가 시 `videos`에 `user_id FK` 컬럼 추가
+- **users / auth_sessions**: Google 사용자와 해시된 세션 토큰을 저장한다. videos, folders, clips, clip_libraries, cloud_tokens는 사용자 FK로 구분하며 API에서 로그인 사용자 소유권을 확인한다. segments, summaries, clip_library_items는 소유권을 검증한 부모 리소스를 통해 접근한다.
+- **썸네일**: 공개 정적 마운트 대신 동일 경로의 GET/HEAD API에서 연결 영상의 소유권을 확인한다.
 - **pgvector**: `segments`에 `embedding vector(1536)` 컬럼 추가로 의미 기반 검색 지원 (다음 학기)
 
 ## 검색 및 클립 설계 방향

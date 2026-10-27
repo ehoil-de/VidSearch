@@ -4,10 +4,14 @@
 
 - **Base URL**: `http://localhost:8000`
 - **응답 포맷**: JSON
-- **인증**: 없음 (MVP)
+- **인증**: Google 로그인 후 `vidsearch_session` HttpOnly 쿠키 사용. 데이터 API는 로그인 필수
 - **파일 업로드**: `multipart/form-data`
 - **CORS**: `http://localhost:5173` 허용
-- **클라우드 연동**: Dropbox / Google Drive OAuth 지원 (MVP, 단일 사용자 기준)
+- **클라우드 연동**: Dropbox / Google Drive OAuth 지원, 로그인 사용자별 토큰 분리
+
+영상·폴더·클립·클립 라이브러리·검색은 로그인 사용자 소유 데이터로 제한된다. 다른 사용자의 리소스 ID는 `404`, 다른 사용자의 폴더를 연결하는 요청은 `400`을 반환한다. 목록·검색에서 다른 사용자의 폴더를 필터로 지정하면 빈 목록을 반환한다.
+
+`/auth/google/login`, `/auth/google/callback`, `/auth/me`, `/auth/logout`은 로그인 전에도 호출할 수 있다. `/auth/me`는 비로그인 상태에서 `{"user": null}`을 반환한다.
 
 ---
 
@@ -215,11 +219,11 @@ uploading → extracting → transcribing → completed
 
 #### `GET /auth/dropbox/connect`
 
-Dropbox OAuth 인증 페이지로 리다이렉트한다.
+로그인 후 Dropbox OAuth 인증 페이지로 리다이렉트한다. 로그인 사용자와 연결된 임의의 `state`를 발급하고 10분 유효한 HttpOnly 쿠키에 저장한다.
 
 #### `GET /auth/dropbox/callback`
 
-Dropbox에서 전달한 `code`로 토큰을 교환하고 `cloud_tokens` 테이블에 저장한 뒤 프론트엔드로 리다이렉트한다.
+Dropbox에서 전달한 `code`로 토큰을 교환하고 현재 사용자의 `cloud_tokens`에 저장한 뒤 프론트엔드로 리다이렉트한다. `state`와 쿠키 및 로그인 사용자가 일치해야 하며, 성공 후 state 쿠키를 삭제한다. 검증 실패 시 토큰을 교환하지 않고 `?dropbox=error`로 리다이렉트한다.
 
 #### `GET /auth/dropbox/status`
 
@@ -296,11 +300,11 @@ Content-Type: multipart/form-data
 
 #### `GET /auth/google-drive/connect`
 
-Google OAuth 인증 페이지로 리다이렉트한다.
+로그인 후 Google OAuth 인증 페이지로 리다이렉트한다. 로그인 사용자와 연결된 임의의 `state`를 발급하고 10분 유효한 HttpOnly 쿠키에 저장한다.
 
 #### `GET /auth/google-drive/callback`
 
-Google에서 전달한 `code`를 access/refresh token으로 교환하고 `cloud_tokens` 테이블에 저장한 뒤 프론트엔드로 리다이렉트한다.
+Google에서 전달한 `code`를 access/refresh token으로 교환하고 현재 사용자의 `cloud_tokens`에 저장한 뒤 프론트엔드로 리다이렉트한다. `state`와 쿠키 및 로그인 사용자가 일치해야 하며, 성공 후 state 쿠키를 삭제한다. 검증 실패 시 토큰을 교환하지 않고 `?google_drive=error`로 리다이렉트한다.
 
 #### `GET /auth/google-drive/status`
 
@@ -597,12 +601,13 @@ DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 Post
 
 ---
 
-### 정적 파일
+### 썸네일
 
 #### `GET /images/{filename}`
 
 분석 완료된 영상의 썸네일 이미지를 반환한다.  
 `completed` 응답의 `thumbnail_url` 필드가 이 경로를 가리킨다.
+로그인 쿠키가 필요하며, 현재 사용자 소유 영상에 연결된 이미지만 반환한다. 비로그인은 `401`, 다른 사용자 이미지 또는 없는 파일은 `404`를 반환한다. 동일 경로의 `HEAD` 요청도 같은 검증을 수행한다.
 
 ---
 
@@ -611,7 +616,7 @@ DB에 저장된 `completed` 상태 영상만 검색한다. 현재 구현은 Post
 | 상태 코드 | 설명 |
 |-----------|------|
 | `400` | 잘못된 요청 (지원하지 않는 파일 형식 등) |
-| `401` | Dropbox/Google Drive 인증 없음 또는 만료 |
+| `401` | VidSearch 로그인 없음·만료 또는 Dropbox/Google Drive 인증 없음·만료 |
 | `404` | 리소스를 찾을 수 없음 |
 | `502` | Dropbox/Google Drive upstream 요청 실패 |
 | `503` | Dropbox/Google Drive 앱 설정 누락 |

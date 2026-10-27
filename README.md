@@ -14,6 +14,7 @@ VidSearch는 이 문제를 해결하기 위해, 영상의 음성을 텍스트와
 현재 버전의 프로젝트는 다음에 집중한다.
 
 - Python 기반 로컬 비디오 처리
+- Google OAuth 로그인과 세션 쿠키 기반 사용자별 라이브러리 접근 제어
 - Dropbox OAuth 기반 클라우드 소스 연결 및 파일 브라우징
 - Google Drive OAuth 기반 클라우드 소스 연결 및 파일 브라우징
 - `ffprobe` 기반 메타데이터 추출
@@ -59,7 +60,7 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `GET /folders` / `POST /folders` / `PATCH /folders/{folder_id}` / `DELETE /folders/{folder_id}` — VidSearch 내부 폴더 관리
 - `PATCH /videos/{video_id}/folder` / `PATCH /clip-libraries/{library_id}/folder` — 영상/클립 라이브러리 폴더 이동
 - `DELETE /videos/{video_id}` — 영상 및 연관 데이터 삭제
-- `GET /images/{filename}` — 썸네일 정적 파일 서빙
+- `GET /images/{filename}` — 로그인 사용자 소유 영상의 썸네일 서빙 (HEAD 지원)
 - `GET /auth/dropbox/connect` / `callback` / `status` / `disconnect` — Dropbox OAuth 연결 관리
 - `GET /dropbox/files` — Dropbox 폴더 및 영상 파일 목록 조회
 - `POST /dropbox/analyze` — Dropbox 영상 선택 후 백그라운드 분석 시작
@@ -146,12 +147,14 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/worker/services/transcription.py`: OpenAI Whisper 전사 로직
 - `backend/worker/services/analysis.py`: GPT-4.1-mini 기반 요약/키워드/MVK 분석 로직
 - `backend/api/main.py`: FastAPI 앱 (업로드, 상태 폴링, 목록 조회, 검색, 클립 라이브러리, 삭제, 썸네일 서빙)
+- `backend/api/auth.py`: Google 로그인, 세션 조회·로그아웃, 공통 인증 및 클라우드 OAuth state 검증
 - `backend/api/dropbox.py`: Dropbox OAuth, 파일 브라우징, Dropbox 분석 시작 API
 - `backend/api/google_drive.py`: Google Drive OAuth, 파일 브라우징, Google Drive 분석 시작 API
-- `backend/db/models.py`: SQLAlchemy ORM 모델 (Video, Segment, Summary, Folder, ClipLibrary, ClipLibraryItem, CloudToken)
+- `backend/db/models.py`: SQLAlchemy ORM 모델 (User, AuthSession, Video, Segment, Summary, Folder, ClipLibrary, ClipLibraryItem, CloudToken)
 - `backend/db/database.py`: 비동기 DB 엔진 및 세션 설정
 - `backend/alembic/`: Alembic 마이그레이션 파일
 - `backend/tests/`: backend `unittest` 테스트
+- `backend/test_report.py`: 실제 테스트 결과 기반 HTML·JSON·로그 보고서 생성
 - `alembic.ini`: Alembic 설정
 - `docker-compose.yml`: PostgreSQL 컨테이너 설정
 - `.env.example`: 환경변수 예시
@@ -174,7 +177,8 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - 현재 클라우드 연동은 Dropbox와 Google Drive가 구현되어 있고, Vimeo는 Video File Access 제약 때문에 보류 상태다.
 - Dropbox/Google Drive 분석은 클라우드 파일을 직접 스트리밍 처리하지 않고 `/tmp/vidsearch`로 임시 다운로드한 뒤 worker에 전달한다.
 - 검색은 PostgreSQL `ILIKE` 기반 문자열 검색이며, 의미 기반 검색(pgvector)이나 랭킹 고도화는 아직 없다.
-- 클라우드 토큰 저장 구조는 단일 사용자 MVP 기준이며, 멀티유저 권한 모델은 없다.
+- 영상·폴더·클립·클립 라이브러리·클라우드 토큰은 사용자별로 분리된다. 기존 `user_id IS NULL` 데이터는 자동 재할당하지 않아 로그인 사용자에게 표시되지 않는다.
+- 쿠키는 로컬 개발용 설정이며, 운영 HTTPS 배포 시 Secure 설정과 OAuth 콜백 URL을 조정해야 한다.
 - 클립 라이브러리는 원본 영상의 타임스탬프 구간을 참조하는 메타데이터 중심 기능이며, 공유 링크와 실제 영상 구간 내보내기는 아직 없다.
 - legacy `clips` API와 테이블은 호환성/정리 전 단계로 남아 있지만, 현재 프론트엔드의 주 흐름은 `clip_libraries` 기반이다.
 
@@ -219,14 +223,19 @@ POSTGRES_DB=vidsearch_db
 DATABASE_URL=postgresql+asyncpg://your_db_user:your_db_password@localhost/vidsearch_db
 Dropbox_App_Key=...
 Dropbox_App_Secret=...
-DROPBOX_REDIRECT_URI=http://localhost:8000/auth/dropbox/callback
-GOOGLE_CLIENT_ID=...
-GOOGLE_CLIENT_SECRET=...
-GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google-drive/callback
+DROPBOX_REDIRECT_URI=http://localhost:5173/api/auth/dropbox/callback
+GOOGLE_AUTH_CLIENT_ID=...
+GOOGLE_AUTH_CLIENT_SECRET=...
+GOOGLE_AUTH_REDIRECT_URI=http://localhost:5173/api/auth/google/callback
+GOOGLE_DRIVE_CLIENT_ID=...
+GOOGLE_DRIVE_CLIENT_SECRET=...
+GOOGLE_REDIRECT_URI=http://localhost:5173/api/auth/google-drive/callback
 FRONTEND_URL=http://localhost:5173
 ```
 
-Google Drive OAuth 앱에는 Drive API를 활성화하고 redirect URI로 `http://localhost:8000/auth/google-drive/callback`을 등록해야 한다. 현재 구현은 `https://www.googleapis.com/auth/drive.readonly` scope를 사용하며, Drive에 저장된 영상 blob 파일을 `files.get` + `alt=media` 방식으로 임시 다운로드한다.
+Google 로그인에는 `http://localhost:5173/api/auth/google/callback`, Google Drive에는 `http://localhost:5173/api/auth/google-drive/callback`, Dropbox에는 `http://localhost:5173/api/auth/dropbox/callback`을 redirect URI로 등록한다. 개발 환경에서는 Vite가 `/api` 요청을 백엔드로 전달하므로 로그인과 클라우드 연결을 `localhost:5173`에서 시작한다. 로그인과 Drive 자격 증명은 각각 별도 환경변수로 설정한다.
+
+Google Drive OAuth 앱에는 Drive API를 활성화해야 한다. 현재 구현은 `https://www.googleapis.com/auth/drive.readonly` scope를 사용하며, Drive에 저장된 영상 blob 파일을 `files.get` + `alt=media` 방식으로 임시 다운로드한다. 클라우드 연결은 VidSearch 로그인 후 시작하며, 콜백에서 사용자와 OAuth state를 확인한다.
 
 PostgreSQL은 Docker로 실행할 수 있다.
 
@@ -260,6 +269,14 @@ make test
 make test-backend   # backend unittest
 make test-frontend  # frontend lint + build
 ```
+
+테스트 결과를 자료로 저장하려면 아래 명령을 실행한다.
+
+```bash
+make test-backend-report
+```
+
+실제 테스트 실행 후 `reports/backend/index.html`(시각화 보고서), `results.json`(테스트별 결과), `test-output.log`(실행 로그)가 생성된다. HTML 파일은 브라우저에서 열어 상태별 필터·검색을 사용할 수 있으며, 인쇄 버튼으로 PDF 저장도 가능하다. 실패 시에도 보고서를 생성하고 명령은 실패 코드로 종료한다. 실행할 때마다 같은 경로의 결과를 갱신하며, 생성 파일은 Git에서 제외한다. 보고서의 통과율은 코드 커버리지가 아니다.
 
 ### 6. Worker CLI 실행 (선택)
 

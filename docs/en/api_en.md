@@ -4,10 +4,14 @@
 
 - **Base URL**: `http://localhost:8000`
 - **Response Format**: JSON
-- **Authentication**: None (MVP)
+- **Authentication**: Google login with the `vidsearch_session` HttpOnly cookie; data APIs require login
 - **File Upload**: `multipart/form-data`
 - **CORS**: `http://localhost:5173`
 - **Cloud Integration**: Dropbox / Google Drive OAuth supported
+
+Videos, folders, clips, clip libraries, search, and cloud tokens are scoped to the current user. Foreign resource IDs return `404`; assigning a foreign folder returns `400`. Filtering a list or search by a foreign folder returns an empty list. Login, login callback, session lookup (`/auth/me`), and logout remain callable without an authenticated session. Unauthenticated `/auth/me` returns `{"user": null}`.
+
+`GET` and `HEAD /images/{filename}` require login and a matching thumbnail on a video owned by the current user. Missing or foreign images return `404`; unauthenticated requests return `401`.
 
 ---
 
@@ -116,11 +120,11 @@ In the API analysis flow, temporary metadata/audio/transcript artifacts are clea
 
 #### `GET /auth/dropbox/connect`
 
-Redirects the user to the Dropbox OAuth authorization page.
+Requires VidSearch login and redirects to Dropbox with random state bound to the current user in a provider-specific HttpOnly cookie with a 10-minute lifetime.
 
 #### `GET /auth/dropbox/callback`
 
-Exchanges the Dropbox OAuth code for tokens, stores them in `cloud_tokens`, then redirects to the frontend.
+Validates state, the cookie, and the current user before exchanging the code and storing tokens for that user. Success clears the state cookie; invalid state redirects to `?dropbox=error` without exchanging tokens.
 
 #### `GET /auth/dropbox/status`
 
@@ -145,11 +149,11 @@ The server requests a temporary download link, streams it to `/tmp/vidsearch`, t
 
 #### `GET /auth/google-drive/connect`
 
-Redirects the user to the Google OAuth authorization page.
+Requires VidSearch login and redirects to Google with random state bound to the current user in a provider-specific HttpOnly cookie with a 10-minute lifetime.
 
 #### `GET /auth/google-drive/callback`
 
-Exchanges the Google OAuth code for tokens, stores them in `cloud_tokens`, then redirects to the frontend.
+Validates state, the cookie, and the current user before exchanging the code and storing tokens for that user. Success clears the state cookie; invalid state redirects to `?google_drive=error` without exchanging tokens.
 
 #### `GET /auth/google-drive/status`
 
@@ -396,7 +400,7 @@ Deletes a clip library. Original videos are not deleted.
 | Status Code | Description |
 |-------------|-------------|
 | `400` | Bad request |
-| `401` | Dropbox/Google Drive auth missing or expired |
+| `401` | VidSearch session or Dropbox/Google Drive auth missing or expired |
 | `404` | Resource not found |
 | `500` | Internal server error |
 | `502` | Dropbox/Google Drive upstream failure |

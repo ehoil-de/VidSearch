@@ -26,6 +26,8 @@ Vimeo API로 원본/다운로드 가능한 영상 파일 링크를 받으려면 
 
 ## 연동 방식
 
+클라우드 연결은 VidSearch Google 로그인 후 시작한다. Dropbox와 Google Drive는 제공자별 state 쿠키와 현재 사용자를 검증한 뒤 토큰을 교환하고, `cloud_tokens`를 `provider`와 `user_id`로 분리해 조회·갱신·삭제한다. 로그인용 Google 자격 증명은 `GOOGLE_AUTH_CLIENT_ID`/`GOOGLE_AUTH_CLIENT_SECRET`, Drive용은 `GOOGLE_DRIVE_CLIENT_ID`/`GOOGLE_DRIVE_CLIENT_SECRET`으로 설정한다. 콜백 URL은 `.env.example`을 따른다.
+
 ### Dropbox
 
 **인증 흐름**
@@ -156,4 +158,4 @@ source_path  = "1AbCdEfGhIjKlMn"
 | **임시 링크 만료** | Dropbox 임시 링크는 만료되므로 분석 시작 시마다 새로 발급 |
 | **대용량 파일 다운로드** | 분석용 임시 다운로드 시 디스크 용량 관리 필요 |
 | **API 요청 제한** | 각 클라우드 API rate limit 고려 |
-| **멀티유저 미지원** | 현재 `cloud_tokens`는 단일 사용자 MVP 기준으로 사용 중 |
+| **사용자별 토큰 분리** | 로그인 사용자와 provider 기준으로 연결·탐색·분석·해제 처리. 소유자 없는 기존 토큰은 자동 재할당하지 않음 |
