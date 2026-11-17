@@ -20,7 +20,8 @@ class ReportResult(unittest.TextTestResult):
 
     def record(self, test, status, detail=""):
         record = self.records.setdefault(test.id(), {
-            "id": test.id(), "status": status, "duration_seconds": 0, "details": [],
+            "id": test.id(), "description": test.shortDescription() or "", "status": status,
+            "duration_seconds": 0, "details": [],
         })
         priority = {"passed": 0, "expected_failure": 0, "skipped": 1, "unexpected_success": 2, "failed": 3, "error": 4}
         if priority[status] >= priority[record["status"]]:
@@ -111,12 +112,13 @@ def render_html(report: dict) -> str:
     rows = []
     for record in report["tests"]:
         test_id = html.escape(record["id"])
+        description = html.escape(record.get("description") or "설명이 등록되지 않은 테스트입니다.")
         status = record["status"]
         details = "\n\n".join(record["details"])
         evidence = f'<details><summary>상세 결과</summary><pre>{html.escape(details)}</pre></details>' if details else ""
         rows.append(
             f'<tr data-status="{status}"><td><span class="badge {status}">{labels[status]}</span></td>'
-            f'<td><code>{test_id}</code>{evidence}</td><td>{record["duration_seconds"]:.3f}s</td></tr>'
+            f'<td><div class="test-description">{description}</div><code class="muted">{test_id}</code>{evidence}</td><td>{record["duration_seconds"]:.3f}s</td></tr>'
         )
     failures = counts["failed"] + counts["error"] + counts["unexpected_success"]
     skipped = counts["skipped"] + counts["expected_failure"]
@@ -153,6 +155,7 @@ th {{ text-align: left; color: #63738a; font-size: 11px; letter-spacing: .06em; 
 td, th {{ padding: 15px 10px; border-bottom: 1px solid #e8eef6; vertical-align: top; }}
 td:last-child {{ white-space: nowrap; text-align: right; }}
 code {{ overflow-wrap: anywhere; }}
+.test-description {{ font-size: 14px; font-weight: 600; line-height: 1.6; margin-bottom: 6px; }}
 .badge {{ display: inline-block; padding: 5px 8px; border-radius: 5px; font-size: 10px; font-weight: 800; white-space: nowrap; }}
 .passed {{ background: #e3f8ef; color: #087f5b; }}
 .failed, .error, .unexpected_success {{ background: #ffe6e9; color: #ba2535; }}
@@ -178,7 +181,7 @@ footer {{ font-size: 12px; color: #63738a; margin-top: 20px; line-height: 1.8; }
 <small>실행 시간 {report["duration_seconds"]:.3f}s · 하위 시나리오는 상위 테스트에 포함하여 집계</small></div>
 <div class="metric">{rate:.1f}% <small style="font-size:13px">통과율</small></div></div><div class="track"><div class="fill"></div></div></section>
 <section><div class="toolbar"><h2>테스트별 결과</h2><span class="no-print"><a href="results.json">JSON</a> · <a href="test-output.log">실행 로그</a></span></div>
-<div class="filters no-print"><input id="query" aria-label="테스트 검색" placeholder="테스트 이름으로 검색">
+<div class="filters no-print"><input id="query" aria-label="테스트 검색" placeholder="테스트 이름 또는 설명으로 검색">
 <select id="status" aria-label="결과 필터"><option value="all">전체 결과</option>{''.join(f'<option value="{key}">{value}</option>' for key, value in labels.items())}</select></div>
 <div class="table-wrap"><table><thead><tr><th>RESULT</th><th>TEST CASE</th><th>DURATION</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div></section>
 <section><h2>검증 범위와 해석</h2><div class="scope"><div><strong>현재 백엔드 테스트 구성</strong><ul>

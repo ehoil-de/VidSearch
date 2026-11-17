@@ -29,6 +29,7 @@ class FakeUploadFile:
 
 class SaveUploadFileTests(unittest.IsolatedAsyncioTestCase):
     async def test_streams_upload_to_destination_and_returns_size(self) -> None:
+        """업로드 파일을 나누어 저장하고 파일 크기와 업로드 종료 처리를 확인합니다."""
         with tempfile.TemporaryDirectory() as tmpdir:
             destination = Path(tmpdir) / "upload.bin"
             upload = FakeUploadFile(b"hello world")
@@ -42,6 +43,7 @@ class SaveUploadFileTests(unittest.IsolatedAsyncioTestCase):
 
 class CleanupGeneratedFilesTests(unittest.TestCase):
     def test_removes_all_generated_artifacts_for_video(self) -> None:
+        """영상 삭제 시 썸네일·메타데이터·오디오·전사 산출물이 모두 정리되는지 확인합니다."""
         video_id = uuid.uuid4()
         video = Video(filename="sample.mp4", filesize=1, thumbnail_url=f"/images/{video_id}.jpg")
         video.id = video_id
@@ -86,6 +88,7 @@ class CleanupGeneratedFilesTests(unittest.TestCase):
 
 class SerializeVideoResultTests(unittest.TestCase):
     def test_serializes_video_summary_and_segments(self) -> None:
+        """영상·요약·키워드·전사 구간·메타데이터가 API 응답으로 올바르게 변환되는지 확인합니다."""
         video_id = uuid.uuid4()
         video = Video(
             id=video_id,

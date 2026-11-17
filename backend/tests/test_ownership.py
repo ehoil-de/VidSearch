@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+import os
 import unittest
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -10,9 +11,12 @@ from urllib.parse import parse_qs, urlparse
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
+from botocore.exceptions import NoCredentialsError
 from fastapi.routing import APIRoute
 from sqlalchemy import ARRAY, JSON, create_engine, event, select
 from sqlalchemy.orm import Session
+from backend.worker.services.storage import MediaStorageError
+from backend.worker.services import storage
 
 from backend.api import auth, dropbox, google_drive, main
 from backend.db.database import Base, get_db
@@ -44,6 +48,9 @@ class DatabaseSession:
     async def commit(self):
         self.session.commit()
 
+    async def rollback(self):
+        self.session.rollback()
+
     async def flush(self):
         self.session.flush()
 
@@ -53,6 +60,7 @@ class DatabaseSession:
 
 class OwnershipTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"MEDIA_STORAGE": "local", "TASK_QUEUE": "background"}))
         for table in Base.metadata.tables.values():
             for column in table.columns:
                 if isinstance(column.type, ARRAY):
@@ -125,8 +133,9 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.client.cookies.set(auth.SESSION_COOKIE, self.tokens[index])
 
     async def test_all_data_routes_require_login(self):
+        """로그인하지 않은 사용자의 모든 데이터 API 접근이 401로 차단되는지 확인합니다."""
         self.client.cookies.clear()
-        public = {"/auth/google/login", "/auth/google/callback", "/auth/me", "/auth/logout"}
+        public = {"/health", "/auth/google/login", "/auth/google/callback", "/auth/me", "/auth/logout"}
         for route in main.app.routes:
             if not isinstance(route, APIRoute) or route.path in public:
                 continue
@@ -138,7 +147,16 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                     response = await self.client.request(method, path, json={}, params={"q": "shared"})
                     self.assertEqual(response.status_code, 401, response.text)
 
+    async def test_health_is_public_and_does_not_query_database(self):
+        """컨테이너 생존 확인은 로그인과 DB 조회 없이 상태만 반환하는지 확인합니다."""
+        self.client.cookies.clear()
+        with patch.object(self.db, "execute", side_effect=AssertionError("health must not query the database")):
+            response = await self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
     async def test_invalid_and_expired_sessions_are_rejected(self):
+        """존재하지 않거나 만료된 로그인 세션의 데이터 접근을 차단하는지 확인합니다."""
         for token in ("unknown", "expired"):
             if token == "expired":
                 self.session.add(AuthSession(user=self.users[0], token_hash=auth._token_hash(token), expires_at=datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)))
@@ -148,6 +166,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 401)
 
     async def test_lists_and_search_only_return_current_users_data(self):
+        """두 사용자의 목록과 파일명·전사·키워드·MVK 검색 결과가 본인 데이터로 제한되는지 확인합니다."""
         for index in range(2):
             self.login(index)
             for path, key, expected in (
@@ -166,6 +185,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual([item[key] for item in response.json()], [str(expected)])
 
     async def test_foreign_ids_cannot_be_read_modified_or_deleted(self):
+        """다른 사용자의 영상·폴더·클립·라이브러리 ID로 조회·수정·삭제할 수 없는지 양방향으로 확인합니다."""
         for index in range(2):
             self.login(index)
             foreign = 1 - index
@@ -202,6 +222,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.session.get(ClipLibrary, library_id).title, f"library-{foreign}")
 
     async def test_foreign_videos_cannot_be_used_to_create_clips(self):
+        """다른 사용자의 영상을 참조하는 클립·클립 라이브러리 생성 요청을 차단하는지 확인합니다."""
         for index in range(2):
             self.login(index)
             video_id = str(self.videos[1 - index].id)
@@ -215,6 +236,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.status_code, 404, response.text)
 
     async def test_foreign_folders_cannot_be_assigned(self):
+        """다른 사용자의 폴더를 부모·저장 위치로 지정할 수 없고 폴더 필터로도 데이터를 볼 수 없는지 확인합니다."""
         for index in range(2):
             self.login(index)
             folder_id = str(self.folders[1 - index].id)
@@ -237,6 +259,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json(), [])
 
     async def test_foreign_library_items_cannot_be_deleted_or_reordered(self):
+        """다른 라이브러리의 내부 클립을 삭제하거나 순서 변경에 포함할 수 없는지 확인합니다."""
         library = self.libraries[0]
         foreign_item = str(self.libraries[1].items[0].id)
         response = await self.client.delete(f"/clip-libraries/{library.id}/items/{foreign_item}")
@@ -245,6 +268,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 400)
 
     async def test_owner_can_create_read_update_and_delete_data(self):
+        """정상 소유자의 영상 조회와 폴더·클립·라이브러리 생성·수정·삭제가 계속 가능한지 확인합니다."""
         for index in range(2):
             self.login(index)
             response = await self.client.post("/folders", json={"name": "new"})
@@ -281,6 +305,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(self.session.get(Video, self.videos[1].id))
 
     async def test_images_require_ownership_for_get_and_head(self):
+        """썸네일 GET·HEAD는 소유자에게만 허용하고 타 사용자와 비로그인 접근을 차단하는지 확인합니다."""
         for index in range(2):
             self.login(index)
             for method in ("GET", "HEAD"):
@@ -293,6 +318,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 401)
 
     async def test_cloud_status_and_disconnect_are_user_scoped(self):
+        """클라우드 연결 상태와 연결 해제가 본인 토큰에만 적용되고 다른 사용자 토큰은 유지되는지 확인합니다."""
         for provider, path in (("dropbox", "dropbox"), ("google_drive", "google-drive")):
             for index in range(2):
                 self.login(index)
@@ -307,6 +333,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["account_name"], f"{provider}-user-1")
 
     async def test_cloud_browsing_uses_current_users_refresh_token(self):
+        """Dropbox·Google Drive 파일 탐색에 현재 사용자의 refresh token을 사용하는지 확인합니다."""
         for index in range(2):
             self.login(index)
             client = Mock()
@@ -329,6 +356,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         return parse_qs(urlparse(response.headers["location"]).query)["state"][0]
 
     async def test_cloud_callbacks_reject_missing_invalid_and_other_users_state(self):
+        """OAuth state 누락·불일치·쿠키 없음·연결 도중 로그인 사용자 변경을 차단하는지 확인합니다."""
         for path in ("dropbox", "google-drive"):
             self.login(0)
             state = await self.oauth_start(path)
@@ -345,6 +373,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.session.scalars(select(CloudToken)).all()), 4)
 
     async def test_first_cloud_connection_keeps_login_user_and_other_users_token(self):
+        """첫 클라우드 연결이 올바른 로그인 사용자에게 저장되고 다른 사용자의 토큰은 보존되는지 확인합니다."""
         original_client = httpx.AsyncClient
 
         def response_for(request):
@@ -372,6 +401,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(f"vidsearch_{provider}_oauth_state", self.client.cookies)
 
     async def test_uploads_and_cloud_jobs_are_created_for_current_user(self):
+        """로컬·Dropbox·Drive 분석 작업에 현재 사용자의 소유권·폴더·토큰이 전달되는지 확인합니다."""
         for index in range(2):
             self.login(index)
             for path, module, worker, payload in (
@@ -399,6 +429,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(job.call_args.args[2], f"{provider}-refresh-{index}")
 
     async def test_upload_and_cloud_analysis_reject_foreign_folder(self):
+        """로컬 업로드와 클라우드 분석에서 다른 사용자의 폴더를 저장 위치로 지정할 수 없는지 확인합니다."""
         for index in range(2):
             self.login(index)
             for path, payload in (
@@ -411,7 +442,170 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                     response = await self.client.post(path, data={**payload, "folder_id": str(self.folders[1 - index].id)}, **kwargs)
                     self.assertEqual(response.status_code, 400, response.text)
 
+    async def test_s3_images_are_signed_only_after_ownership_validation(self):
+        """S3 썸네일도 소유권 확인 후에만 GET·HEAD 서명 URL을 발급하는지 확인합니다."""
+        for video in self.videos:
+            video.storage_bucket = "bucket"
+            video.thumbnail_object_key = f"users/{video.user_id}/videos/{video.id}/thumbnail.jpg"
+        self.session.commit()
+        for index in range(2):
+            self.login(index)
+            with patch.object(main, "thumbnail_url", new_callable=AsyncMock, return_value="https://example.test/private-image") as sign:
+                for method in ("GET", "HEAD"):
+                    response = await self.client.request(method, f"/images/{index}.jpg")
+                    self.assertEqual(response.status_code, 307)
+                    self.assertEqual(response.headers["location"], "https://example.test/private-image")
+                    self.assertEqual(response.headers["cache-control"], "private, no-store")
+                    sign.assert_awaited_with(self.videos[index], method)
+                sign.reset_mock()
+                response = await self.client.get(f"/images/{1-index}.jpg")
+                self.assertEqual(response.status_code, 404)
+                sign.assert_not_awaited()
+
+    async def test_s3_upload_records_source_and_removes_local_copy_before_job(self):
+        """S3 업로드 후 객체 정보를 저장하고 분석 작업 전에 로컬 원본을 정리하는지 확인합니다."""
+        async def upload(video, path):
+            self.assertEqual(path.read_bytes(), b"video-data")
+            self.assertEqual(video.user_id, self.users[0].id)
+            video.storage_bucket = "bucket"
+            video.source_object_key = f"users/{video.user_id}/videos/{video.id}/source.mp4"
+
+        with (
+            patch.object(main, "store_source", side_effect=upload),
+            patch.object(main, "run_analyze", new_callable=AsyncMock) as job,
+            patch.object(main, "UPLOAD_DIR", Path(self.tempdir)),
+        ):
+            response = await self.client.post("/videos/analyze", files={"file": ("s3-test.mp4", b"video-data", "video/mp4")})
+        self.assertEqual(response.status_code, 200)
+        video = self.session.get(Video, uuid.UUID(response.json()["video_id"]))
+        self.assertEqual(video.filesize, 10)
+        self.assertIsNotNone(video.source_object_key)
+        self.assertFalse(job.call_args.args[1].exists())
+
+    async def test_failed_s3_upload_does_not_schedule_analysis(self):
+        """S3 저장 실패 시 분석을 예약하지 않고 오류 상태를 저장하며 로컬 파일을 정리하는지 확인합니다."""
+        with (
+            patch.object(main, "store_source", new_callable=AsyncMock, side_effect=MediaStorageError("upload failed")),
+            patch.object(main, "run_analyze", new_callable=AsyncMock) as job,
+            patch.object(main, "UPLOAD_DIR", Path(self.tempdir)),
+        ):
+            response = await self.client.post("/videos/analyze", files={"file": ("s3-failure.mp4", b"data", "video/mp4")})
+        self.assertEqual(response.status_code, 503)
+        job.assert_not_awaited()
+        video = self.session.scalar(select(Video).where(Video.filename == "s3-failure.mp4"))
+        self.assertEqual(video.status, "error")
+        self.assertFalse((Path(self.tempdir) / f"{video.id}.mp4").exists())
+
+    async def test_failed_s3_deletion_preserves_database_record_for_retry(self):
+        """S3 삭제가 실패하면 영상 DB 레코드를 유지하고 타 사용자 삭제는 S3 호출 전에 차단하는지 확인합니다."""
+        with patch.object(main, "delete_media", new_callable=AsyncMock, side_effect=MediaStorageError("delete failed")) as delete:
+            response = await self.client.delete(f"/videos/{self.videos[0].id}")
+            self.assertEqual(response.status_code, 503)
+            self.assertIsNotNone(self.session.get(Video, self.videos[0].id))
+            delete.reset_mock()
+            response = await self.client.delete(f"/videos/{self.videos[1].id}")
+            self.assertEqual(response.status_code, 404)
+            delete.assert_not_awaited()
+
+    async def test_s3_worker_downloads_source_and_saves_thumbnail(self):
+        """S3 원본을 다시 다운로드해 분석하고 썸네일 경로를 저장한 뒤 로컬 파일을 정리하는지 확인합니다."""
+        video = self.videos[0]
+        video.status = "uploading"
+        video.storage_bucket = "bucket"
+        video.source_object_key = f"users/{video.user_id}/videos/{video.id}/source.mp4"
+        self.session.commit()
+        path = Path(self.tempdir) / f"{video.id}.mp4"
+        image = Path(self.tempdir) / f"{video.id}.jpg"
+
+        async def download(record, destination):
+            self.assertEqual(record.id, video.id)
+            destination.write_bytes(b"downloaded-video")
+
+        async def analyze(source, **kwargs):
+            self.assertEqual(source.read_bytes(), b"downloaded-video")
+            image.write_bytes(b"image")
+            return {"metadata": {"has_audio": True, "source_path": str(source), "duration_seconds": 30, "video_codec": "h264", "width": 100, "height": 100}, "thumbnail_path": str(image), "transcription": None, "analysis": None}
+
+        async def upload_thumbnail(record, source):
+            self.assertEqual(source.read_bytes(), b"image")
+            record.thumbnail_object_key = f"users/{record.user_id}/videos/{record.id}/thumbnail.jpg"
+
+        with (
+            patch.object(main, "AsyncSessionLocal", return_value=self.db),
+            patch.object(main, "download_source", side_effect=download),
+            patch.object(main, "analyze_video", side_effect=analyze),
+            patch.object(main, "store_thumbnail", side_effect=upload_thumbnail),
+            patch.object(main, "_cleanup_analysis_artifacts"),
+        ):
+            await main.run_analyze(video.id, path, transcribe=False)
+        self.session.refresh(video)
+        self.assertEqual(video.status, "completed")
+        self.assertEqual(video.source_path, f"s3://bucket/{video.source_object_key}")
+        self.assertIsNotNone(video.thumbnail_object_key)
+        self.assertFalse(path.exists())
+        self.assertFalse(image.exists())
+
+    async def test_cloud_workers_store_owned_s3_files_and_handle_storage_failures(self):
+        """Dropbox·Drive Worker가 본인 S3 경로에 저장하고 저장 실패 시 오류 상태와 원본 보존을 처리하는지 확인합니다."""
+        original_client = httpx.AsyncClient
+
+        def response_for(request):
+            if request.url.params.get("alt") == "media" or request.url.host == "download.test":
+                return httpx.Response(200, content=b"video")
+            return httpx.Response(200, json={"name": "sample.mp4", "mimeType": "video/mp4", "size": "5"})
+
+        for index, module in enumerate((dropbox, google_drive)):
+            for failure in (None, "source", "thumbnail"):
+                with self.subTest(worker=module.__name__, failure=failure):
+                    owner_id = self.users[index].id
+                    video = Video(id=uuid.uuid4(), user_id=owner_id, filename="sample.mp4", filesize=5, status="uploading")
+                    self.session.add(video)
+                    self.session.commit()
+                    video_id = video.id
+                    image = Path(self.tempdir) / f"{video_id}.jpg"
+                    uploaded_keys = []
+
+                    def upload(source, bucket, key, **kwargs):
+                        self.assertEqual(bucket, "test-bucket")
+                        self.assertTrue(key.startswith(f"users/{owner_id}/videos/{video_id}/"))
+                        self.assertTrue(Path(source).is_file())
+                        if failure and Path(key).stem == failure:
+                            raise NoCredentialsError()
+                        uploaded_keys.append(key)
+
+                    async def analyze(source, **kwargs):
+                        self.assertEqual(source.read_bytes(), b"video")
+                        image.write_bytes(b"image")
+                        return {"metadata": {"has_audio": True, "source_path": str(source), "duration_seconds": 30, "video_codec": "h264", "width": 100, "height": 100}, "thumbnail_path": str(image), "transcription": None, "analysis": None}
+
+                    cloud_client = Mock()
+                    cloud_client.files_get_temporary_link.return_value = SimpleNamespace(link="https://download.test/video", metadata=SimpleNamespace(size=5))
+                    s3 = Mock()
+                    s3.upload_file.side_effect = upload
+                    with (
+                        patch.dict(os.environ, {"MEDIA_STORAGE": "s3", "S3_BUCKET": "test-bucket"}),
+                        patch.object(storage, "s3_client", return_value=s3),
+                        patch.object(module, "AsyncSessionLocal", return_value=self.db),
+                        patch.object(module, "analyze_video", side_effect=analyze),
+                        patch.object(module, "UPLOAD_DIR", Path(self.tempdir)),
+                        patch.object(dropbox, "_make_dbx", return_value=cloud_client),
+                        patch.object(google_drive, "_request_refreshed_access_token", new_callable=AsyncMock, return_value="access"),
+                        patch("httpx.AsyncClient", side_effect=lambda **kwargs: original_client(transport=httpx.MockTransport(response_for), **kwargs)),
+                    ):
+                        worker = dropbox._run_analyze_dropbox if module is dropbox else google_drive._run_analyze_google_drive
+                        await worker(video_id, "/sample.mp4" if module is dropbox else "drive-file", "refresh", False, "en", "en", "", "", "mp3")
+                    self.session.refresh(video)
+                    self.assertEqual(video.user_id, owner_id)
+                    self.assertEqual(video.status, "error" if failure else "completed")
+                    self.assertEqual(len(uploaded_keys), 0 if failure == "source" else 1 if failure == "thumbnail" else 2)
+                    self.assertEqual(bool(video.source_object_key), failure != "source")
+                    self.assertEqual(bool(video.thumbnail_object_key), failure is None)
+                    self.assertFalse((Path(self.tempdir) / f"{video_id}.mp4").exists())
+                    if failure is None:
+                        self.assertFalse(image.exists())
+
     async def test_workers_preserve_ownership_on_success_and_failure(self):
+        """세 Worker가 성공·실패해도 영상 소유권을 유지하고 성공 결과 저장과 임시 파일 정리를 수행하는지 확인합니다."""
         original_client = httpx.AsyncClient
 
         def response_for(request):
