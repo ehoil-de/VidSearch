@@ -14,6 +14,9 @@ VidSearch는 이 문제를 해결하기 위해, 영상의 음성을 텍스트와
 현재 버전의 프로젝트는 다음에 집중한다.
 
 - Python 기반 로컬 비디오 처리
+- AWS S3 원본·썸네일 저장 및 RDS PostgreSQL 연결
+- SQS 작업 접수와 별도 분석 Worker, DB 실행권·중복 처리 방지·재시도
+- EC2에서 웹·API·Worker 실행, SSM 터널을 통한 도메인 없는 포트폴리오 시연
 - Google OAuth 로그인과 세션 쿠키 기반 사용자별 라이브러리 접근 제어
 - Dropbox OAuth 기반 클라우드 소스 연결 및 파일 브라우징
 - Google Drive OAuth 기반 클라우드 소스 연결 및 파일 브라우징
@@ -117,16 +120,16 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 
 **API 서버**
 
-- `POST /videos/analyze`는 파일을 받아 즉시 `video_id`를 반환하고, `BackgroundTasks`로 분석을 비동기 실행한다.
+- `POST /videos/analyze`는 파일 저장 후 `video_id`를 반환한다. `TASK_QUEUE=sqs`에서는 DB에 옵션·작업을 저장하고 SQS에 ID를 전송해 별도 Worker가 분석한다. 기본 예시의 `background` 모드는 기존 `BackgroundTasks`를 유지한다.
 - 로컬 업로드는 메모리 전체 적재 대신 1MB 청크 단위로 `/tmp/vidsearch`에 스트리밍 저장한다.
 - `POST /dropbox/analyze`는 Dropbox 경로를 받아 임시 다운로드 후 동일한 worker 파이프라인으로 분석한다.
 - `POST /google-drive/analyze`는 Google Drive 파일 ID를 받아 임시 다운로드 후 동일한 worker 파이프라인으로 분석한다.
 - Dropbox OAuth 토큰은 `cloud_tokens` 테이블에 저장하고, `GET /dropbox/files`로 영상 파일 목록을 조회한다.
 - Google Drive OAuth 토큰은 `cloud_tokens` 테이블에 저장하고, `GET /google-drive/files`로 영상 파일 목록을 조회한다.
 - 분석 상태와 결과는 PostgreSQL에 저장된다. 서버 재시작 후에도 유지된다.
-- `DELETE /videos/{video_id}`는 DB 레코드와 해당 영상의 썸네일 파일을 함께 정리한다.
-- 분석 과정에서 생성되는 임시 비디오, 오디오, 메타데이터, 전사 파일은 분석 완료 후 정리하고, 썸네일 이미지만 서비스 자산으로 유지한다.
-- 썸네일은 `backend/uploads/images/`에 저장되고 `/images/{filename}` 경로로 서빙된다.
+- `DELETE /videos/{video_id}`는 소유권 확인 후 기록된 S3 원본·썸네일과 DB 레코드를 정리한다. S3 삭제 실패 시 DB를 유지해 재시도할 수 있다.
+- `MEDIA_STORAGE=s3`에서는 신규 원본과 썸네일을 사용자·영상별 비공개 S3 경로에 보관하고, 분석용 로컬 파일은 정리한다. 기본 예시의 `local` 모드는 기존 파일 처리 방식을 유지한다.
+- `/images/{filename}`은 소유권을 확인한 뒤 S3 썸네일로 60초 서명 URL을 발급해 이동시킨다. S3 경로가 없는 기존 썸네일은 `backend/uploads/images/`에서 제공한다.
 
 **프론트엔드**
 
@@ -146,6 +149,10 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/worker/services/media.py`: 메타데이터 추출, 오디오 추출/청크 분할, 썸네일 추출 로직
 - `backend/worker/services/transcription.py`: OpenAI Whisper 전사 로직
 - `backend/worker/services/analysis.py`: GPT-4.1-mini 기반 요약/키워드/MVK 분석 로직
+- `backend/worker/services/storage.py`: 사용자별 S3 저장·다운로드·썸네일 서명·삭제
+- `backend/worker/services/queue.py`: SQS 메시지 전송·수신·삭제·숨김 시간 갱신
+- `backend/worker/job_state.py`: 작업 저장·재전송·실행권 획득·중단 복구
+- `backend/worker/jobs.py`, `backend/worker/consumer.py`: 독립 영상 분석과 SQS Worker 엔트리포인트
 - `backend/api/main.py`: FastAPI 앱 (업로드, 상태 폴링, 목록 조회, 검색, 클립 라이브러리, 삭제, 썸네일 서빙)
 - `backend/api/auth.py`: Google 로그인, 세션 조회·로그아웃, 공통 인증 및 클라우드 OAuth state 검증
 - `backend/api/dropbox.py`: Dropbox OAuth, 파일 브라우징, Dropbox 분석 시작 API
@@ -166,6 +173,9 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `frontend/src/app/components/DropboxBrowser.tsx`: Dropbox 파일 탐색 다이얼로그
 - `frontend/src/app/components/GoogleDriveBrowser.tsx`: Google Drive 파일 탐색 다이얼로그
 - `docs/api.md`: API 명세
+- `docs/s3-storage.md`: S3 설정, 이관 및 실제 검증 절차
+- `docs/sqs-worker.md`: SQS 설정, Worker 실행, 재시도 및 실제 검증 절차
+- `docs/ec2-deployment.md`: EC2 시연 접속, 비공개 RDS, 배포·중지·비용 기록
 - `docs/pipeline.md`: 현재 파이프라인 개요 (한국어)
 - `docs/architecture.md`: 현재 상태와 목표 아키텍처 개요 (한국어)
 - `docs/en/`: 영문 문서
@@ -277,6 +287,14 @@ make test-backend-report
 ```
 
 실제 테스트 실행 후 `reports/backend/index.html`(시각화 보고서), `results.json`(테스트별 결과), `test-output.log`(실행 로그)가 생성된다. HTML 파일은 브라우저에서 열어 상태별 필터·검색을 사용할 수 있으며, 인쇄 버튼으로 PDF 저장도 가능하다. 실패 시에도 보고서를 생성하고 명령은 실패 코드로 종료한다. 실행할 때마다 같은 경로의 결과를 갱신하며, 생성 파일은 Git에서 제외한다. 보고서의 통과율은 코드 커버리지가 아니다.
+
+각 테스트 함수의 첫 줄 docstring에 적힌 한국어 설명이 HTML 결과 행, JSON의 `description`, 터미널과 실행 로그에 함께 표시된다. HTML 검색은 테스트 이름과 설명을 모두 대상으로 한다.
+
+### 데모 컨테이너 및 AWS 이전 준비
+
+기존 DB는 시드니 RDS PostgreSQL로 이전·검증했고 로컬 `.env`의 앱 연결도 전환했다. 구성·백업·복원·데이터 검증·롤백 방법은 [RDS 이전 가이드](docs/rds-migration.md)를 따른다. `DATABASE_SSL_CA`를 지정하면 앱과 Alembic이 서버 인증서·호스트 이름을 검증하며 연결한다. `make dev`는 현재 `.env`를, 아래 데모 컨테이너는 별도 `.env.demo`를 사용한다.
+
+별도 데모 DB와 API·운영 프론트엔드를 컨테이너로 검증하려면 [AWS 포트폴리오 데모 가이드](docs/aws-demo.md)를 따른다. 이 Compose 구성은 기존 DB와 분리된다. 실제 개발 환경의 [RDS 이전](docs/rds-migration.md), [S3 연동](docs/s3-storage.md), [SQS·독립 Worker](docs/sqs-worker.md)는 별도 설정을 사용한다. 현재 [EC2 시연 환경](docs/ec2-deployment.md)은 `make aws-tunnel`을 실행한 뒤 `http://localhost:5173`으로 접속한다. RDS를 비공개로 전환했으므로 이 시연에는 로컬 `make dev`와 `make queue-worker`를 실행하지 않는다.
 
 ### 6. Worker CLI 실행 (선택)
 
