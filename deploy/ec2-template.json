@@ -1,0 +1,67 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "VidSearch single-host portfolio deployment accessed through SSM",
+  "Parameters": {
+    "VpcId": {"Type": "AWS::EC2::VPC::Id"},
+    "SubnetId": {"Type": "AWS::EC2::Subnet::Id"},
+    "AmiId": {"Type": "AWS::EC2::Image::Id"},
+    "DatabaseSecurityGroupId": {"Type": "AWS::EC2::SecurityGroup::Id"},
+    "MediaBucketName": {"Type": "String", "AllowedPattern": "[a-z0-9][a-z0-9.-]+"},
+    "QueueArn": {"Type": "String"},
+    "InstanceType": {"Type": "String", "Default": "t3.small", "AllowedValues": ["t3.small"]},
+    "ComposeVersion": {"Type": "String", "Default": "v5.7.1", "AllowedPattern": "v[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "ComposeSha256": {"Type": "String", "Default": "af426722a8af5de812fcee30cc1c39f0639f5f723cbadefb25e5d4db054064cf", "AllowedPattern": "[a-f0-9]{64}"}
+  },
+  "Resources": {
+    "RuntimeRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]},
+        "ManagedPolicyArns": [{"Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"}],
+        "Policies": [{
+          "PolicyName": "VidSearchRuntime",
+          "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${MediaBucketName}"}},
+            {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${MediaBucketName}/users/*"}},
+            {"Effect": "Allow", "Action": "s3:GetObject", "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${MediaBucketName}/deployments/*"}},
+            {"Effect": "Allow", "Action": ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"], "Resource": {"Ref": "QueueArn"}}
+          ]}
+        }]
+      }
+    },
+    "InstanceProfile": {"Type": "AWS::IAM::InstanceProfile", "Properties": {"Roles": [{"Ref": "RuntimeRole"}]}},
+    "AppSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "SSM access only; no inbound application or SSH ports",
+        "VpcId": {"Ref": "VpcId"},
+        "SecurityGroupIngress": [],
+        "SecurityGroupEgress": [{"IpProtocol": "-1", "CidrIp": "0.0.0.0/0"}],
+        "Tags": [{"Key": "Name", "Value": "vidsearch-app"}]
+      }
+    },
+    "DatabaseIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {"GroupId": {"Ref": "DatabaseSecurityGroupId"}, "SourceSecurityGroupId": {"Ref": "AppSecurityGroup"}, "IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "Description": "VidSearch application host"}
+    },
+    "AppInstance": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {"Ref": "AmiId"},
+        "InstanceType": {"Ref": "InstanceType"},
+        "IamInstanceProfile": {"Ref": "InstanceProfile"},
+        "NetworkInterfaces": [{"AssociatePublicIpAddress": true, "DeviceIndex": "0", "SubnetId": {"Ref": "SubnetId"}, "GroupSet": [{"Ref": "AppSecurityGroup"}]}],
+        "MetadataOptions": {"HttpTokens": "required", "HttpEndpoint": "enabled", "HttpPutResponseHopLimit": 2},
+        "CreditSpecification": {"CPUCredits": "standard"},
+        "BlockDeviceMappings": [{"DeviceName": "/dev/xvda", "Ebs": {"VolumeSize": 16, "VolumeType": "gp3", "Encrypted": true, "DeleteOnTermination": true}}],
+        "UserData": {"Fn::Base64": {"Fn::Sub": "#!/bin/bash\nset -euo pipefail\nexec >> /var/log/vidsearch-bootstrap.log 2>&1\ndnf install -y docker amazon-ssm-agent\nsystemctl enable --now docker amazon-ssm-agent\ninstall -d -m 0755 /usr/local/lib/docker/cli-plugins\ncurl --fail --location --retry 3 https://github.com/docker/compose/releases/download/${ComposeVersion}/docker-compose-linux-x86_64 --output /usr/local/lib/docker/cli-plugins/docker-compose\necho '${ComposeSha256}  /usr/local/lib/docker/cli-plugins/docker-compose' | sha256sum -c -\nchmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose\ndocker compose version\ninstall -d -m 0700 /opt/vidsearch/releases\ntouch /var/lib/vidsearch-bootstrap-ready\n"}},
+        "Tags": [{"Key": "Name", "Value": "vidsearch-demo"}, {"Key": "Project", "Value": "vidsearch"}, {"Key": "Purpose", "Value": "portfolio"}]
+      }
+    }
+  },
+  "Outputs": {
+    "InstanceId": {"Value": {"Ref": "AppInstance"}},
+    "ApplicationSecurityGroupId": {"Value": {"Ref": "AppSecurityGroup"}},
+    "RuntimeRoleArn": {"Value": {"Fn::GetAtt": ["RuntimeRole", "Arn"]}}
+  }
+}

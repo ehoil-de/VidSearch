@@ -1,0 +1,47 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "VidSearch analysis queue and dead letter queue",
+  "Resources": {
+    "DeadLetterQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "QueueName": "vidsearch-analysis-dlq",
+        "MessageRetentionPeriod": 1209600,
+        "SqsManagedSseEnabled": true,
+        "RedriveAllowPolicy": {"redrivePermission": "byQueue", "sourceQueueArns": [{"Fn::Sub": "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:vidsearch-analysis"}]},
+        "Tags": [{"Key": "Project", "Value": "vidsearch"}, {"Key": "Purpose", "Value": "portfolio"}]
+      }
+    },
+    "AnalysisQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "QueueName": "vidsearch-analysis",
+        "VisibilityTimeout": 180,
+        "ReceiveMessageWaitTimeSeconds": 20,
+        "MessageRetentionPeriod": 345600,
+        "SqsManagedSseEnabled": true,
+        "RedrivePolicy": {"deadLetterTargetArn": {"Fn::GetAtt": ["DeadLetterQueue", "Arn"]}, "maxReceiveCount": 5},
+        "Tags": [{"Key": "Project", "Value": "vidsearch"}, {"Key": "Purpose", "Value": "portfolio"}]
+      }
+    },
+    "AnalysisTransportPolicy": {
+      "Type": "AWS::SQS::QueuePolicy",
+      "Properties": {
+        "Queues": [{"Ref": "AnalysisQueue"}],
+        "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Principal": "*", "Action": "sqs:*", "Resource": {"Fn::GetAtt": ["AnalysisQueue", "Arn"]}, "Condition": {"Bool": {"aws:SecureTransport": "false"}}}]}
+      }
+    },
+    "DeadLetterTransportPolicy": {
+      "Type": "AWS::SQS::QueuePolicy",
+      "Properties": {
+        "Queues": [{"Ref": "DeadLetterQueue"}],
+        "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Principal": "*", "Action": "sqs:*", "Resource": {"Fn::GetAtt": ["DeadLetterQueue", "Arn"]}, "Condition": {"Bool": {"aws:SecureTransport": "false"}}}]}
+      }
+    }
+  },
+  "Outputs": {
+    "QueueUrl": {"Value": {"Ref": "AnalysisQueue"}},
+    "QueueArn": {"Value": {"Fn::GetAtt": ["AnalysisQueue", "Arn"]}},
+    "DeadLetterQueueUrl": {"Value": {"Ref": "DeadLetterQueue"}}
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "VidSearch portfolio PostgreSQL with TLS and single-client migration access",
+  "Parameters": {
+    "VpcId": {"Type": "AWS::EC2::VPC::Id"},
+    "SubnetIds": {"Type": "List<AWS::EC2::Subnet::Id>"},
+    "ClientCidr": {"Type": "String", "AllowedPattern": "[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/32"},
+    "MasterPassword": {"Type": "String", "NoEcho": true, "MinLength": 24},
+    "EngineVersion": {"Type": "String", "Default": "18.6"},
+    "PublicAccessEnabled": {"Type": "String", "Default": "true", "AllowedValues": ["true", "false"]},
+    "AllowMigrationClient": {"Type": "String", "Default": "true", "AllowedValues": ["true", "false"]}
+  },
+  "Conditions": {
+    "PublicAccessAllowed": {"Fn::Equals": [{"Ref": "PublicAccessEnabled"}, "true"]},
+    "MigrationClientAllowed": {"Fn::Equals": [{"Ref": "AllowMigrationClient"}, "true"]}
+  },
+  "Resources": {
+    "SubnetGroup": {
+      "Type": "AWS::RDS::DBSubnetGroup",
+      "Properties": {
+        "DBSubnetGroupDescription": "VidSearch demo database subnets",
+        "SubnetIds": {"Ref": "SubnetIds"}
+      }
+    },
+    "SecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "VidSearch PostgreSQL access from the migration client only",
+        "VpcId": {"Ref": "VpcId"},
+        "SecurityGroupIngress": {"Fn::If": ["MigrationClientAllowed", [
+          {"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "CidrIp": {"Ref": "ClientCidr"}}
+        ], []]}
+      }
+    },
+    "ParameterGroup": {
+      "Type": "AWS::RDS::DBParameterGroup",
+      "Properties": {
+        "Description": "Require TLS for VidSearch PostgreSQL",
+        "Family": "postgres18",
+        "Parameters": {"rds.force_ssl": "1"}
+      }
+    },
+    "Database": {
+      "Type": "AWS::RDS::DBInstance",
+      "DeletionPolicy": "Snapshot",
+      "UpdateReplacePolicy": "Snapshot",
+      "Properties": {
+        "DBInstanceIdentifier": "vidsearch-demo",
+        "DBName": "vidsearch_db",
+        "Engine": "postgres",
+        "EngineVersion": {"Ref": "EngineVersion"},
+        "DBInstanceClass": "db.t4g.micro",
+        "AllocatedStorage": "20",
+        "StorageType": "gp3",
+        "StorageEncrypted": true,
+        "MasterUsername": "vidsearch_admin",
+        "MasterUserPassword": {"Ref": "MasterPassword"},
+        "DBSubnetGroupName": {"Ref": "SubnetGroup"},
+        "DBParameterGroupName": {"Ref": "ParameterGroup"},
+        "VPCSecurityGroups": [{"Fn::GetAtt": ["SecurityGroup", "GroupId"]}],
+        "PubliclyAccessible": {"Fn::If": ["PublicAccessAllowed", true, false]},
+        "MultiAZ": false,
+        "BackupRetentionPeriod": 1,
+        "AutoMinorVersionUpgrade": true,
+        "CopyTagsToSnapshot": true,
+        "MonitoringInterval": 0,
+        "Tags": [{"Key": "Project", "Value": "vidsearch"}, {"Key": "Purpose", "Value": "portfolio"}]
+      }
+    }
+  },
+  "Outputs": {
+    "Endpoint": {"Value": {"Fn::GetAtt": ["Database", "Endpoint.Address"]}},
+    "SecurityGroupId": {"Value": {"Fn::GetAtt": ["SecurityGroup", "GroupId"]}}
+  }
+}
