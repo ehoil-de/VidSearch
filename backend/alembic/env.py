@@ -8,13 +8,14 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
 from dotenv import load_dotenv
+from backend.db.connection import database_connect_args
 
 load_dotenv()
 
 config = context.config
 config.set_main_option(
     "sqlalchemy.url",
-    os.getenv("DATABASE_URL", "postgresql+asyncpg://ehoil@localhost/vidsearch_db"),
+    os.getenv("DATABASE_URL", "postgresql+asyncpg://ehoil@localhost/vidsearch_db").replace("%", "%%"),
 )
 
 if config.config_file_name is not None:
@@ -47,6 +48,7 @@ async def run_async_migrations() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=database_connect_args(),
     )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

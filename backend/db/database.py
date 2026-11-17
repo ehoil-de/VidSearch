@@ -2,6 +2,7 @@ import os
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 from dotenv import load_dotenv
+from backend.db.connection import database_connect_args
 
 load_dotenv()
 
@@ -9,7 +10,7 @@ load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+asyncpg://ehoil@localhost/vidsearch_db")
 
 # SQLAlchemy async 엔진과 세션 팩토리를 전역으로 재사용한다.
-engine = create_async_engine(DATABASE_URL, echo=False)
+engine = create_async_engine(DATABASE_URL, echo=False, connect_args=database_connect_args())
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 
