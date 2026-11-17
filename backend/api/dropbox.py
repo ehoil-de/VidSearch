@@ -17,6 +17,9 @@ from backend.db.database import AsyncSessionLocal, get_db
 from backend.db.models import CloudToken, Folder, Segment, Summary, User, Video
 from backend.api.auth import cloud_oauth_redirect, require_user, valid_cloud_oauth_state
 from backend.worker.worker import analyze_video
+from backend.worker.services.storage import store_source, store_thumbnail
+from backend.worker.services.queue import queue_enabled
+from backend.worker.job_state import create_job, dispatch
 
 UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
@@ -285,6 +288,8 @@ async def _run_analyze_dropbox(
                         async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
                             f.write(chunk)
 
+            await store_source(video, video_path)
+            await db.commit()
             result = await analyze_video(
                 video_path,
                 transcribe=transcribe,
@@ -304,6 +309,7 @@ async def _run_analyze_dropbox(
             thumbnail_filename = Path(result["thumbnail_path"]).name
             meta = result["metadata"]
 
+            await store_thumbnail(video, Path(result["thumbnail_path"]))
             video.status = "completed"
             video.full_text = result["transcription"]["text"] if result["transcription"] else None
             video.thumbnail_url = f"/images/{thumbnail_filename}"
@@ -337,8 +343,11 @@ async def _run_analyze_dropbox(
                 db.add(Summary(video_id=video_id, summary=note, keywords=[]))
 
             await db.commit()
+            if video.thumbnail_object_key:
+                Path(result["thumbnail_path"]).unlink(missing_ok=True)
 
         except AuthError:
+            await db.rollback()
             error_message = "Dropbox 인증이 만료되었습니다. 다시 연결하세요."
             async with AsyncSessionLocal() as err_db:
                 video = await err_db.get(Video, video_id)
@@ -347,6 +356,7 @@ async def _run_analyze_dropbox(
                     video.error = error_message
                     await err_db.commit()
         except (ApiError, httpx.HTTPError) as e:
+            await db.rollback()
             error_message = f"Dropbox 파일 다운로드에 실패했습니다: {e}"
             async with AsyncSessionLocal() as err_db:
                 video = await err_db.get(Video, video_id)
@@ -355,6 +365,7 @@ async def _run_analyze_dropbox(
                     video.error = error_message
                     await err_db.commit()
         except Exception as e:
+            await db.rollback()
             async with AsyncSessionLocal() as err_db:
                 video = await err_db.get(Video, video_id)
                 if video:
@@ -383,6 +394,7 @@ async def post_analyze_dropbox(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_user),
 ):
+    queued = queue_enabled()
     # Dropbox 경로를 Video 레코드로 등록하고 백그라운드 분석 작업을 시작한다.
     _ensure_dropbox_configured()
     token = await _get_token(db, user)
@@ -407,13 +419,18 @@ async def post_analyze_dropbox(
         source_cloud="dropbox",
     )
     db.add(video)
+    if queued:
+        job = await create_job(db, video, "dropbox", dropbox_path, transcribe=transcribe, language=language, analysis_language=analysis_language, prompt=prompt, note=note, audio_format=audio_format)
     await db.commit()
     await db.refresh(video)
 
-    background_tasks.add_task(
-        _run_analyze_dropbox,
-        video.id, dropbox_path, token.refresh_token,
-        transcribe, language, analysis_language, prompt, note, audio_format,
-    )
+    if queued:
+        await dispatch(db, job.id)
+    else:
+        background_tasks.add_task(
+            _run_analyze_dropbox,
+            video.id, dropbox_path, token.refresh_token,
+            transcribe, language, analysis_language, prompt, note, audio_format,
+        )
 
     return {"video_id": str(video.id)}

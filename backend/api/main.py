@@ -4,9 +4,9 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends, Form
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import Text, cast, or_, select
@@ -14,13 +14,22 @@ from sqlalchemy.orm import selectinload
 
 from backend.worker.worker import analyze_video
 from backend.worker.services.analysis import analyze_clip_library, analyze_clip_text
+from backend.worker.services.storage import MediaObjectNotFound, MediaStorageError, delete_media, download_source, store_source, store_thumbnail, thumbnail_url
+from backend.worker.services.queue import QueueError, queue_enabled
+from backend.worker.job_state import create_job, dispatch
 from backend.db.database import get_db, AsyncSessionLocal
-from backend.db.models import Clip, ClipLibrary, ClipLibraryItem, Folder, User, Video, Segment, Summary
+from backend.db.models import AnalysisJob, Clip, ClipLibrary, ClipLibraryItem, Folder, User, Video, Segment, Summary
 from backend.api.auth import require_user, router as auth_router
 from backend.api.dropbox import router as dropbox_router
 from backend.api.google_drive import router as google_drive_router
+from backend.search import embeddings, indexing, retrieval
 
 app = FastAPI()
+
+
+@app.exception_handler(QueueError)
+async def queue_error_handler(request: Request, exc: QueueError):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 app.add_middleware(
     CORSMiddleware,
@@ -46,13 +55,28 @@ TRANSCRIPTS_DIR = Path(__file__).parent.parent / "uploads" / "transcripts"
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 
+@app.get("/health")
+async def get_health():
+    return {"status": "ok"}
+
+
 @app.api_route("/images/{filename}", methods=["GET", "HEAD"])
-async def get_image(filename: str, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
+async def get_image(filename: str, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     video = (await db.execute(
-        select(Video.id).where(Video.thumbnail_url == f"/images/{filename}", Video.user_id == user.id)
+        select(Video).where(Video.thumbnail_url == f"/images/{filename}", Video.user_id == user.id)
     )).scalar_one_or_none()
+    if video is None:
+        raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
+    if video.thumbnail_object_key:
+        try:
+            url = await thumbnail_url(video, request.method)
+        except MediaObjectNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MediaStorageError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return RedirectResponse(url, headers={"Cache-Control": "private, no-store"})
     image_path = IMAGES_DIR / filename
-    if video is None or not image_path.is_file():
+    if not image_path.is_file():
         raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
     return FileResponse(image_path)
 
@@ -427,6 +451,7 @@ async def delete_folder(folder_id: str, db: AsyncSession = Depends(get_db), user
 # 작성일: 2026-04-27
 # ==========================================
 async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = True, language: str = "en", analysis_language: str = "en", prompt: str = "", note: str = "", audio_format: str = "mp3"):
+    completed = False
     async with AsyncSessionLocal() as db:
         try:
             video = await db.get(Video, video_id)
@@ -437,6 +462,7 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
                 video.status = stage
                 await db.commit()
 
+            await download_source(video, video_path)
             result = await analyze_video(
                 video_path,
                 transcribe=transcribe,
@@ -456,10 +482,11 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
             thumbnail_filename = Path(result["thumbnail_path"]).name
             meta = result["metadata"]
 
+            await store_thumbnail(video, Path(result["thumbnail_path"]))
             video.status = "completed"
             video.full_text = result["transcription"]["text"] if result["transcription"] else None
             video.thumbnail_url = f"/images/{thumbnail_filename}"
-            video.source_path = meta["source_path"]
+            video.source_path = f"s3://{video.storage_bucket}/{video.source_object_key}" if video.source_object_key else meta["source_path"]
             video.duration = meta["duration_seconds"]
             video.codec = meta["video_codec"]
             video.width = meta["width"]
@@ -483,16 +510,32 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
                 db.add(Summary(video_id=video_id, summary=note, keywords=[]))
 
             await db.commit()
+            if video.thumbnail_object_key:
+                Path(result["thumbnail_path"]).unlink(missing_ok=True)
+            completed = True
 
         except Exception as e:
+            await db.rollback()
             video = await db.get(Video, video_id)
-            video.status = "error"
-            video.error = str(e)
-            await db.commit()
+            if video:
+                video.status = "error"
+                video.error = str(e)
+                await db.commit()
 
         finally:
             _cleanup_analysis_artifacts(str(video_id))
             video_path.unlink(missing_ok=True)
+
+    if completed and embeddings.enabled():
+        try:
+            async with AsyncSessionLocal() as index_db:
+                record = await index_db.get(Video, video_id)
+                if record and record.status == "completed":
+                    await indexing.sync_video_documents(index_db, record)
+                    await index_db.commit()
+            asyncio.create_task(indexing.index_pending(video_id=video_id))
+        except Exception:
+            pass
 
 
 # ==========================================
@@ -523,6 +566,7 @@ async def post_analyze_video(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_user),
 ):
+    queued = queue_enabled()
     ext = Path(file.filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"지원하지 않는 파일 형식입니다: {ext}")
@@ -542,10 +586,30 @@ async def post_analyze_video(
     await db.refresh(video)
 
     video_path = UPLOAD_DIR / f"{video.id}{ext}"
-    video.filesize = await _save_upload_file(file, video_path)
-    await db.commit()
+    video_id = video.id
+    try:
+        video.filesize = await _save_upload_file(file, video_path)
+        await store_source(video, video_path)
+        if queued:
+            job = await create_job(db, video, "upload", transcribe=transcribe, language=language, analysis_language=analysis_language, prompt=prompt, note=note, audio_format=audio_format)
+        await db.commit()
+    except Exception as exc:
+        video_path.unlink(missing_ok=True)
+        await db.rollback()
+        video = await db.get(Video, video_id)
+        video.status = "error"
+        video.error = str(exc)
+        await db.commit()
+        if isinstance(exc, MediaStorageError):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise
+    if video.source_object_key:
+        video_path.unlink(missing_ok=True)
 
-    background_tasks.add_task(run_analyze, video.id, video_path, transcribe, language, analysis_language, prompt, note, audio_format)
+    if queued:
+        await dispatch(db, job.id)
+    else:
+        background_tasks.add_task(run_analyze, video.id, video_path, transcribe, language, analysis_language, prompt, note, audio_format)
 
     return {"video_id": str(video.id)}
 
@@ -688,23 +752,41 @@ async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(
     elif folder_uuid is not None:
         match_stmt = match_stmt.where(Video.folder_id == folder_uuid)
 
-    matched_video_ids = (await db.execute(match_stmt)).scalars().all()
+    keyword_video_ids: list[uuid.UUID] = list((await db.execute(match_stmt)).scalars().all())
 
-    if not matched_video_ids:
+    # hybrid 모드: 의미 검색을 추가 실행하고 EmbeddingError 발생 시 키워드 결과만 사용한다.
+    semantic_hit_map: dict[uuid.UUID, retrieval.SemanticHit] = {}
+    if embeddings.enabled():
+        try:
+            for hit in await retrieval.semantic_hits(db, user.id, query, folder_id, folder_uuid):
+                vid = hit.video_id if isinstance(hit.video_id, uuid.UUID) else uuid.UUID(str(hit.video_id))
+                if vid not in semantic_hit_map or hit.similarity > semantic_hit_map[vid].similarity:
+                    semantic_hit_map[vid] = hit
+        except embeddings.EmbeddingError:
+            pass
+
+    keyword_id_set = set(keyword_video_ids)
+    semantic_only_ids = [vid for vid in semantic_hit_map if vid not in keyword_id_set]
+    all_video_ids = keyword_video_ids + semantic_only_ids
+
+    if not all_video_ids:
         return []
+
+    semantic_ranked = list(semantic_hit_map.keys())
+    rrf_scores = retrieval.fuse_ranks(keyword_video_ids, semantic_ranked) if semantic_ranked else {}
 
     completed_videos = (await db.execute(
         select(Video)
-        .where(Video.id.in_(matched_video_ids))
+        .where(Video.id.in_(all_video_ids), Video.user_id == user.id)
         .options(selectinload(Video.segments), selectinload(Video.summary))
         .order_by(Video.created_at.desc())
     )).scalars().all()
 
     matched_segments = (await db.execute(
         select(Segment)
-        .where(Segment.video_id.in_(matched_video_ids), Segment.text.ilike(pattern))
+        .where(Segment.video_id.in_(keyword_video_ids), Segment.text.ilike(pattern))
         .order_by(Segment.video_id, Segment.index)
-    )).scalars().all()
+    )).scalars().all() if keyword_video_ids else []
 
     matched_segments_by_video: dict[uuid.UUID, list[Segment]] = {}
     for segment in matched_segments:
@@ -713,12 +795,14 @@ async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(
     output = []
     for video in completed_videos:
         summary_row = video.summary
+        is_keyword = video.id in keyword_id_set
+        is_semantic = video.id in semantic_hit_map
         video_matched_segments = matched_segments_by_video.get(video.id, [])
 
         matched_keywords: list[str] = []
         keyword_match = False
         mvk_match = False
-        if summary_row:
+        if is_keyword and summary_row:
             for keyword in (summary_row.keywords or []):
                 if query_lower in keyword.lower():
                     keyword_match = True
@@ -730,10 +814,11 @@ async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(
                     if keyword not in matched_keywords:
                         matched_keywords.append(keyword)
 
-        filename_match = query_lower in video.filename.lower()
+        filename_match = is_keyword and query_lower in video.filename.lower()
         segment_match = len(video_matched_segments) > 0
 
-        if not (filename_match or segment_match or keyword_match or mvk_match):
+        # 키워드 매칭 대상인데 어느 기준에도 맞지 않으면 건너뛴다. 의미 전용 결과는 항상 포함한다.
+        if is_keyword and not (filename_match or segment_match or keyword_match or mvk_match):
             continue
 
         match_types: list[str] = []
@@ -745,6 +830,8 @@ async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(
             match_types.append("keyword")
         if mvk_match:
             match_types.append("mvk")
+        if is_semantic:
+            match_types.append("semantic")
 
         item = _serialize_video_list_item(
             video,
@@ -761,12 +848,15 @@ async def search_videos(q: str, folder_id: str = "", db: AsyncSession = Depends(
         })
         output.append(item)
 
-    output.sort(
-        key=lambda item: (
-            -len(item["matched_segments"]),
-            0 if "filename" in item["match_types"] else 1,
+    if rrf_scores:
+        output.sort(key=lambda item: -rrf_scores.get(uuid.UUID(item["video_id"]), 0.0))
+    else:
+        output.sort(
+            key=lambda item: (
+                -len(item["matched_segments"]),
+                0 if "filename" in item["match_types"] else 1,
+            )
         )
-    )
     return output
 
 
@@ -1326,6 +1416,12 @@ async def delete_video(video_id: str, db: AsyncSession = Depends(get_db), user: 
     if not video or video.user_id != user.id:
         raise HTTPException(status_code=404, detail="video_id를 찾을 수 없습니다.")
 
+    # Worker와 같은 순서(job → video)로 잠가 결과 저장과 삭제가 충돌하지 않게 한다.
+    await db.execute(select(AnalysisJob).where(AnalysisJob.video_id == video.id).with_for_update())
+    try:
+        await delete_media(video)
+    except MediaStorageError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     await db.delete(video)
     await db.commit()
     _cleanup_generated_files(video)
