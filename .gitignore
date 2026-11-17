@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.demo
+.env.rds
+.tools/
 
 # Node
 node_modules/
@@ -25,6 +28,7 @@ Thumbs.db
 *.mkv
 uploads/
 reports/
+backups/
 
 # .envrc
 .envrc

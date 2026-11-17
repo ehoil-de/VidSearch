@@ -1,0 +1,55 @@
+name: vidsearch
+
+x-backend: &backend
+  image: ${BACKEND_IMAGE:?set BACKEND_IMAGE}
+  env_file: ./runtime.env
+  init: true
+  restart: unless-stopped
+  volumes:
+    - ./rds-ca-bundle.pem:/run/certs/rds-ca.pem:ro
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  api:
+    <<: *backend
+    command: ["uvicorn", "backend.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-access-log"]
+    mem_limit: 512m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.healthcheck"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "backend.worker.consumer"]
+    mem_limit: 896m
+    cpus: 1
+    stop_grace_period: 45s
+
+  web:
+    image: ${WEB_IMAGE:?set WEB_IMAGE}
+    ports:
+      - "127.0.0.1:5173:80"
+    mem_limit: 128m
+    cpus: 0.25
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
