@@ -16,6 +16,16 @@ api:  ## FastAPI 서버 실행 (port 8000)
 frontend:  ## Vite 개발 서버 실행 (port 5173)
 	cd frontend && npm run dev
 
+# ── Docker Compose 전체 실행 ───────────────────────────
+up:  ## DB·MinIO·API·웹 전체 컨테이너 실행 (http://localhost:5173)
+	docker compose up -d --build
+
+down:  ## 전체 컨테이너 중지 (데이터 볼륨은 유지)
+	docker compose down
+
+logs:  ## 컨테이너 로그 확인
+	docker compose logs -f api web minio
+
 # ── 의존성 설치 ────────────────────────────────────────
 install: install-backend install-frontend  ## 전체 의존성 설치
 
@@ -90,5 +100,5 @@ demo-logs:  ## 데모 API/프론트 로그 확인
 help:  ## 사용 가능한 명령어 출력
 	@grep -E '^[a-zA-Z_%\-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-30s %s\n", $$1, $$2}'
 
-.PHONY: dev api frontend install install-backend install-frontend test test-backend test-backend-report test-frontend queue-worker aws-package aws-deploy aws-smoke aws-tunnel aws-db aws-status aws-stop aws-start demo-config demo-build demo-up demo-down demo-logs help
+.PHONY: dev api frontend up down logs install install-backend install-frontend test test-backend test-backend-report test-frontend queue-worker aws-package aws-deploy aws-smoke aws-tunnel aws-db aws-status aws-stop aws-start demo-config demo-build demo-up demo-down demo-logs help
 

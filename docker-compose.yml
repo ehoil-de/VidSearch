@@ -1,17 +1,122 @@
+# 로컬 전체 실행: docker compose up --build
+#   웹       http://localhost:5173
+#   API      http://localhost:8000
+#   MinIO    http://localhost:9001 (콘솔), S3 API는 :9000
+# DB만 띄우고 `make dev`로 개발할 때: docker compose up -d db
+name: vidsearch
+
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+  image: vidsearch-backend:local
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vidsearch}:${POSTGRES_PASSWORD:-vidsearch}@db:5432/${POSTGRES_DB:-vidsearch_db}
+    DATABASE_SSL_CA: ""
+    MEDIA_STORAGE: s3
+    TASK_QUEUE: background
+    S3_BUCKET: ${MINIO_BUCKET:-vidsearch}
+    S3_ENDPOINT_URL: http://minio:9000
+    S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:9000}
+    AWS_REGION: us-east-1
+    AWS_PROFILE: ""
+    AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-vidsearch}
+    AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-vidsearch-local-secret}
+  init: true
+
 services:
   db:
-    image: dhi.io/postgres:18-alpine3.22-dev
-    container_name: vidsearch_psql
+    # 공식 postgres 이미지에 pgvector 확장만 추가한 이미지 (SEARCH_MODE=hybrid 지원)
+    image: pgvector/pgvector:pg18
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:-vidsearch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vidsearch}
+      POSTGRES_DB: ${POSTGRES_DB:-vidsearch_db}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
-      - vidsearch_pgdata:/var/lib/postgresql/18/data
+      - db_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  minio:
+    # 공식 minio/minio 이미지 배포가 중단되어 동일 소스로 빌드한 커뮤니티 이미지를 사용한다.
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-vidsearch}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-vidsearch-local-secret}
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  minio-init:
+    # MinIO 이미지에 포함된 mc로 버킷을 만든다.
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-vidsearch}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-vidsearch-local-secret}
+      MINIO_BUCKET: ${MINIO_BUCKET:-vidsearch}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" && mc mb --ignore-existing "local/$$MINIO_BUCKET"
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *backend
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: vidsearch-web:local
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
-  vidsearch_pgdata:
-    external: true
+  db_data:
+  minio_data:
