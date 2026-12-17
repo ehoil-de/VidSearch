@@ -168,5 +168,61 @@ class ReviewApiTests(unittest.IsolatedAsyncioTestCase):
             pending.assert_called_once_with(video_id=self.video.id)
 
 
+    async def test_export_srt_and_vtt_use_reviewed_text(self):
+        """SRT·VTT 내보내기가 검수된 텍스트와 형식별 시간 표기를 쓰고 첨부 파일로 내려가는지 확인합니다."""
+        await self.client.patch(self.url(), json={"text": "this is VidSearch"})
+        response = await self.client.get(f"/videos/{self.video.id}/export", params={"format": "srt"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["content-type"].startswith("application/x-subrip"))
+        self.assertIn('filename="lecture.srt"', response.headers["content-disposition"])
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertEqual(response.text.split("\n\n")[1], "2\n00:00:04,500 --> 00:00:09,250\nthis is VidSearch")
+        response = await self.client.get(f"/videos/{self.video.id}/export", params={"format": "vtt"})
+        self.assertTrue(response.text.startswith("WEBVTT\n"))
+        self.assertIn("00:00:09.250 --> 00:00:12.000\ngoodbye", response.text)
+
+    async def test_export_json_dataset_keeps_model_text_and_filters_approved(self):
+        """JSON 데이터셋이 검수 상태·모델 원문을 담고, approved_only면 승인된 구간만 내보내는지 확인합니다."""
+        await self.client.patch(self.url(), json={"text": "this is VidSearch"})
+        await self.client.post(self.url(suffix="/approve"))
+        await self.client.post(self.url(0, "/approve"))
+        response = await self.client.get(f"/videos/{self.video.id}/export", params={"format": "json"})
+        dataset = response.json()
+        self.assertEqual(dataset["schema"], review.DATASET_SCHEMA)
+        self.assertEqual(dataset["video"]["filename"], "lecture.mp4")
+        self.assertEqual(dataset["annotations"]["keywords"], ["k"])
+        self.assertEqual(dataset["review"], {"total": 3, "auto": 1, "edited": 0, "approved": 2, "approved_only": False})
+        edited = dataset["segments"][1]
+        self.assertEqual((edited["text"], edited["model_text"], edited["review_status"]), ("this is VidSearch", "this is vid search", "approved"))
+        self.assertEqual(dataset["segments"][2]["model_text"], "goodbye")
+        response = await self.client.get(f"/videos/{self.video.id}/export", params={"format": "json", "approved_only": "true"})
+        self.assertEqual([segment["index"] for segment in response.json()["segments"]], [0, 1])
+        self.assertTrue(response.json()["review"]["approved_only"])
+
+    async def test_export_is_owner_only_and_validates_format(self):
+        """다른 사용자는 404, 분석 중 영상은 409, 지원하지 않는 형식은 422로 막는지 확인합니다."""
+        response = await self.client.get(f"/videos/{self.video.id}/export", params={"format": "docx"})
+        self.assertEqual(response.status_code, 422)
+        response = await self.client.get(f"/videos/{self.pending.id}/export")
+        self.assertEqual(response.status_code, 409)
+        self.login(1)
+        response = await self.client.get(f"/videos/{self.video.id}/export")
+        self.assertEqual(response.status_code, 404)
+
+
+class ExportFormatTests(unittest.TestCase):
+    def test_timestamps_and_cue_text_are_safe(self):
+        """밀리초 반올림·한 시간 이상 시각·빈 줄과 '-->'가 든 텍스트를 자막 형식에 맞게 바꾸는지 확인합니다."""
+        self.assertEqual(review.format_timestamp(3661.2346, ","), "01:01:01,235")
+        self.assertEqual(review.format_timestamp(-1, "."), "00:00:00.000")
+        self.assertEqual(review.cue_text("a\n\n b --> c "), "a\nb -> c")
+
+    def test_content_disposition_supports_korean_filenames(self):
+        """한글 파일명은 UTF-8 filename*로 보내고 ASCII 대체 이름도 함께 넣는지 확인합니다."""
+        header = review.content_disposition("강의 1편.mp4", "srt")
+        self.assertIn("filename*=UTF-8''%EA%B0%95%EC%9D%98%201%ED%8E%B8.srt", header)
+        self.assertRegex(header, r'filename="[A-Za-z0-9_.-]+\.srt"')
+        self.assertIn('filename="transcript.json"', review.content_disposition("한글.mp4", "json"))
+
 if __name__ == "__main__":
     unittest.main()

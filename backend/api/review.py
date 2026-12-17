@@ -1,22 +1,28 @@
-"""전사 검수 API.
+"""전사 검수·내보내기 API.
 
 Whisper·LLM이 만든 전사 세그먼트를 자동 라벨(auto)로 보고, 사람이 수정(edited)하거나
 확인(approved)하는 검수 흐름을 제공한다. 모든 변경은 segment_revisions에 이력으로 남긴다.
+검수한 결과는 자막(SRT·VTT)이나 학습용 JSON 데이터셋으로 내보낼 수 있다.
 """
 
 import asyncio
+import json
 import logging
 import uuid
 from datetime import datetime
+from pathlib import Path
+from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.auth import require_user
 from backend.db.database import get_db
-from backend.db.models import Segment, SegmentRevision, User, Video
+from backend.db.models import Segment, SegmentRevision, Summary, User, Video
 from backend.search import embeddings, indexing
 
 router = APIRouter()
@@ -184,3 +190,116 @@ async def list_segment_revisions(video_id: str, index: int, db: AsyncSession = D
         select(SegmentRevision).where(SegmentRevision.segment_id == segment.id).order_by(SegmentRevision.created_at.desc(), SegmentRevision.id)
     )).scalars().all()
     return {"segment": serialize_segment(segment), "revisions": [serialize_revision(revision) for revision in revisions]}
+
+
+# ── 내보내기 ──────────────────────────────────────────────
+
+DATASET_SCHEMA = "vidsearch.transcript.v1"
+EXPORT_MEDIA_TYPES = {
+    "srt": "application/x-subrip; charset=utf-8",
+    "vtt": "text/vtt; charset=utf-8",
+    "json": "application/json; charset=utf-8",
+}
+
+
+def format_timestamp(seconds: float, separator: str) -> str:
+    milliseconds = max(0, round(seconds * 1000))
+    hours, rest = divmod(milliseconds, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}{separator}{millis:03d}"
+
+
+def cue_text(text: str) -> str:
+    """자막 큐 안에서 빈 줄과 '-->'는 형식을 깨뜨리므로 정리한다."""
+    lines = [line.strip() for line in text.replace("-->", "->").splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def format_srt(segments: list[Segment]) -> str:
+    blocks = []
+    for number, segment in enumerate(segments, start=1):
+        start, end = format_timestamp(segment.start_time, ","), format_timestamp(segment.end_time, ",")
+        blocks.append(f"{number}\n{start} --> {end}\n{cue_text(segment.text)}\n")
+    return "\n".join(blocks)
+
+
+def format_vtt(segments: list[Segment]) -> str:
+    blocks = ["WEBVTT\n"]
+    for segment in segments:
+        start, end = format_timestamp(segment.start_time, "."), format_timestamp(segment.end_time, ".")
+        blocks.append(f"{segment.index}\n{start} --> {end}\n{cue_text(segment.text)}\n")
+    return "\n".join(blocks)
+
+
+def build_dataset(video: Video, summary: Summary | None, segments: list[Segment], all_segments: list[Segment], originals: dict[uuid.UUID, str], approved_only: bool) -> dict:
+    """사람이 검수한 라벨과 모델 원본을 함께 담은 학습·평가용 데이터셋."""
+    return {
+        "schema": DATASET_SCHEMA,
+        "exported_at": utcnow().isoformat() + "Z",
+        "video": {
+            "id": str(video.id),
+            "filename": video.filename,
+            "duration": video.duration,
+            "language": video.language,
+            "width": video.width,
+            "height": video.height,
+        },
+        "annotations": {
+            "summary": summary.summary if summary else None,
+            "keywords": (summary.keywords or []) if summary else [],
+            "mvk": (summary.mvk or []) if summary else [],
+        },
+        "review": {**review_counts(all_segments), "approved_only": approved_only},
+        "segments": [
+            {
+                "index": segment.index,
+                "start": segment.start_time,
+                "end": segment.end_time,
+                "text": segment.text,
+                "review_status": segment.review_status or "auto",
+                "reviewed_at": segment.reviewed_at.isoformat() if segment.reviewed_at else None,
+                # 사람이 고친 구간은 모델이 처음 만든 텍스트도 남겨 모델 오류 분석에 쓸 수 있게 한다.
+                "model_text": originals.get(segment.id, segment.text),
+            }
+            for segment in segments
+        ],
+    }
+
+
+def content_disposition(filename: str, extension: str) -> str:
+    """한글 파일명은 RFC 5987(filename*)로, 구형 클라이언트용 ASCII 이름도 함께 보낸다."""
+    stem = Path(filename).stem or "transcript"
+    ascii_stem = "".join(char if char.isascii() and (char.isalnum() or char in "-_.") else "_" for char in stem).strip("._") or "transcript"
+    return f"attachment; filename=\"{ascii_stem}.{extension}\"; filename*=UTF-8''{quote(f'{stem}.{extension}')}"
+
+
+@router.get("/videos/{video_id}/export")
+async def export_transcript(
+    video_id: str,
+    format: Literal["srt", "vtt", "json"] = "srt",
+    approved_only: bool = False,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    video = await owned_completed_video(db, video_id, user)
+    all_segments = await video_segments(db, video)
+    segments = [segment for segment in all_segments if not approved_only or segment.review_status == "approved"]
+    if format == "srt":
+        body = format_srt(segments)
+    elif format == "vtt":
+        body = format_vtt(segments)
+    else:
+        summary = (await db.execute(select(Summary).where(Summary.video_id == video.id))).scalar_one_or_none()
+        revisions = (await db.execute(
+            select(SegmentRevision).where(SegmentRevision.video_id == video.id).order_by(SegmentRevision.created_at, SegmentRevision.id)
+        )).scalars()
+        originals: dict[uuid.UUID, str] = {}
+        for revision in revisions:
+            originals.setdefault(revision.segment_id, revision.before_text)
+        body = json.dumps(build_dataset(video, summary, segments, all_segments, originals, approved_only), ensure_ascii=False, indent=2)
+    return Response(
+        content=body,
+        media_type=EXPORT_MEDIA_TYPES[format],
+        headers={"Content-Disposition": content_disposition(video.filename, format), "Cache-Control": "private, no-store"},
+    )
