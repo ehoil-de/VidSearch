@@ -15,12 +15,12 @@
 
 | 커밋 | 내용 |
 |------|------|
-| `e664138` chore | `docker-compose.yml`을 전체 실행 구성으로 바꿈. pgvector 이미지, 일반 named volume, MinIO와 버킷 자동 생성, migrate·api·web 추가. `.env.example`에 MinIO 변수, Makefile에 `up`/`down`/`logs` 추가 |
-| `42d519e` refactor | `backend/storage/` 신설: `base.py`(인터페이스), `local.py`, `s3.py`, `media.py`(영상 단위 규칙). 기존 `worker/services/storage.py`를 옮기고 모든 import 교체 |
-| `73f741d` refactor | `main.py`·`dropbox.py`·`google_drive.py`·`jobs.py`의 경로 하드코딩과 `rmtree`를 저장 계층 호출로 교체. 분석 중간 파일은 임시 작업 폴더(`WORK_DIR`)에서 처리. 메타데이터·전사 결과를 `artifacts/`에 보관하고 영상 삭제 시 함께 삭제 |
-| `362aaff` fix | MinIO 엔드포인트 사용 시 `AWS_PROFILE` 무시 (컨테이너에 없는 로컬 프로필 때문에 업로드가 실패하던 문제) |
-| `bde6f5a` test | 저장 계층 단위 테스트 21개 추가 (Local은 임시 폴더, S3는 mock) |
-| `5af44bd` docs | README와 `docs/architecture.md`에 저장 계층 구조와 실행법 추가 |
+| `e835f70` chore | `docker-compose.yml`을 전체 실행 구성으로 바꿈. pgvector 이미지, 일반 named volume, MinIO와 버킷 자동 생성, migrate·api·web 추가. `.env.example`에 MinIO 변수, Makefile에 `up`/`down`/`logs` 추가 |
+| `92c9a89` refactor | `backend/storage/` 신설: `base.py`(인터페이스), `local.py`, `s3.py`, `media.py`(영상 단위 규칙). 기존 `worker/services/storage.py`를 옮기고 모든 import 교체 |
+| `444c45b` refactor | `main.py`·`dropbox.py`·`google_drive.py`·`jobs.py`의 경로 하드코딩과 `rmtree`를 저장 계층 호출로 교체. 분석 중간 파일은 임시 작업 폴더(`WORK_DIR`)에서 처리. 메타데이터·전사 결과를 `artifacts/`에 보관하고 영상 삭제 시 함께 삭제 |
+| `b3ee441` fix | MinIO 엔드포인트 사용 시 `AWS_PROFILE` 무시 (컨테이너에 없는 로컬 프로필 때문에 업로드가 실패하던 문제) |
+| `80fede6` test | 저장 계층 단위 테스트 21개 추가 (Local은 임시 폴더, S3는 mock) |
+| `3805f2f` docs | README와 `docs/architecture.md`에 저장 계층 구조와 실행법 추가 |
 
 ## 설계 결정
 
