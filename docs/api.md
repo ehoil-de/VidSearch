@@ -447,6 +447,42 @@ Whisper·LLM이 만든 전사 세그먼트를 **자동 라벨**로 보고, 사�
 }
 ```
 
+#### `GET /videos/{video_id}/review/metrics`
+
+검수 결과로 모델 전사 품질을 측정한다. 사람이 확인한 구간(`edited`, `approved`)만 대상으로, 모델 원문(첫 변경 이력의 `before_text`)과 확정 텍스트를 비교한다. 검수하지 않은 `auto` 구간은 정답을 알 수 없어 제외한다. 다른 사용자의 영상이나 분석이 끝나지 않은 영상은 각각 `404`, `409`다.
+
+| 필드 | 설명 |
+|------|------|
+| `reviewed` / `changed` | 검수한 구간 수 / 그중 사람이 텍스트를 바꾼 구간 수 |
+| `segment_error_rate` | `changed / reviewed`. 검수한 구간이 없으면 `null` |
+| `cer` | 글자 오류율. 편집 거리 합 / 확정 텍스트 글자 수 합 |
+| `normalized_cer` | 공백·문장부호·대소문자 차이를 무시한 CER |
+| `categories` | 수정 구간의 오류 유형별 개수. 한 구간이 여러 유형에 해당할 수 있음 |
+| `segments` | 수정된 구간별 모델 원문, 확정 텍스트, CER, 유형 |
+
+오류 유형은 `spacing`(띄어쓰기만), `punctuation`(문장부호·대소문자만), `number`(숫자 토큰), `latin`(영문 토큰), `other`(그 밖의 글자)다. 예를 들어 "에스쓰리"를 "S3"로 고치면 `number`, `latin`, `other`가 함께 잡힌다.
+
+```json
+{
+  "video_id": "uuid",
+  "total_segments": 4,
+  "reviewed": 4,
+  "changed": 3,
+  "segment_error_rate": 0.75,
+  "cer": 0.1009,
+  "normalized_cer": 0.0941,
+  "reference_chars": 109,
+  "categories": {"spacing": 1, "punctuation": 0, "number": 2, "latin": 1, "other": 2},
+  "segments": [
+    {"index": 1, "start": 8.0, "end": 16.0, "review_status": "edited", "model_text": "먼저 원본을 에스쓰리에 올리고 작업을 큐에 넣습니다.", "text": "먼저 원본을 S3에 올리고 작업을 SQS 큐에 넣습니다.", "cer": 0.2581, "categories": ["number", "latin", "other"]}
+  ]
+}
+```
+
+#### `GET /review/metrics`
+
+로그인 사용자의 모든 완료 영상을 합친 지표다. 응답 최상위에는 위와 같은 집계 필드가 있고(`segments` 제외), `videos`에 검수한 구간이 있는 영상별 집계(`video_id`, `filename`, 집계 필드)가 들어 있다.
+
 ---
 
 ### 검색

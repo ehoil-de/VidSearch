@@ -28,7 +28,7 @@ flowchart LR
 | 자동 라벨링 | 최대 4개 병렬 전사 후 문장 경계에서 병합, 요약·키워드 생성 | [`worker.py`](backend/worker/worker.py) |
 | 작업 처리 | SQS와 독립 Worker, 실행권·재시도·중복 처리 방지 | [`job_state.py`](backend/worker/job_state.py) |
 | 적재 | 로컬 파일, AWS S3, MinIO를 같은 인터페이스로 사용 | [`backend/storage/`](backend/storage) |
-| 검수·내보내기 | 변경 이력, 동시 수정 충돌 방지, 자막과 데이터셋 생성 | [`review.py`](backend/api/review.py) |
+| 검수·내보내기 | 변경 이력, 동시 수정 충돌 방지, 자막과 데이터셋 생성, 모델 오류율 측정 | [`review.py`](backend/api/review.py) · [`review_metrics.py`](backend/api/review_metrics.py) |
 | 검색 | 키워드 검색(기본), pgvector와 RRF를 쓰는 하이브리드 검색(선택) | [`backend/search/`](backend/search) |
 
 ## 시스템 구성
@@ -77,6 +77,7 @@ S3 전용 함수와 로컬 경로 처리가 API와 Worker에 섞여 있었다.
 - 구간마다 `auto`, `edited`, `approved` 상태를 두고, 변경할 때마다 이전 값과 새 값, 수정자, 시각을 남긴다.
 - 편집을 시작할 때 본 값이 현재 값과 다르면 `409`로 거절해 다른 수정을 덮어쓰지 않는다.
 - JSON에는 검수한 `text`와 모델 원문 `model_text`를 함께 담아 모델의 오류를 비교할 수 있다.
+- 검수한 구간만으로 모델의 글자 오류율(CER)을 계산하고, 오류를 띄어쓰기, 문장부호, 숫자, 영문, 그 외 글자로 나눠 집계한다. 검수 화면에도 바로 표시된다.
 - 선택지와 근거: [검수·내보내기 변경 기록](docs/changes/2026-12-17-transcript-review.md)
 
 ```json
@@ -120,7 +121,7 @@ DB 마이그레이션과 버킷 생성은 자동으로 실행된다. 중지는 `
 ## 테스트
 
 ```bash
-make test   # 백엔드 unittest 127개 + 프론트 lint·build
+make test   # 백엔드 unittest 135개 + 프론트 lint·build
 ```
 
 소유권 분리, 큐 중복 처리, 저장 계층, 검수 충돌, 검색 랭킹 등을 검증한다. 백엔드 테스트는 SQLite와 mock을 사용하므로 외부 API 비용이 들지 않는다.
@@ -130,6 +131,7 @@ make test   # 백엔드 unittest 127개 + 프론트 lint·build
 - 검수·내보내기와 MinIO 저장 계층은 로컬 Docker Compose에서 확인했고, **EC2에는 아직 배포하지 않았다.** 이전 버전은 EC2에서 SSM 터널로 시연했다.
 - 공개 데모 URL은 없다.
 - 하이브리드 검색은 구현했지만 기본값은 키워드 검색이며, 검색 품질을 수치로 평가하지 않았다.
+- 모델 오류율 측정 기능은 샘플 데이터로만 확인했다. 실제 영상으로 낸 수치는 아직 없다.
 - 검수는 텍스트만 가능하다. 구간의 시각 수정, 분할·병합, 작업자와 검수자 역할 구분은 없다.
 - 이미지 위에 박스나 다각형을 그리는 라벨링은 지원하지 않는다.
 
