@@ -138,8 +138,30 @@ class Segment(Base):
     end_time: Mapped[float] = mapped_column(Float, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     keyword: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    # 검수 상태: auto(모델 결과 그대로) / edited(사람이 수정) / approved(사람이 확인)
+    review_status: Mapped[str] = mapped_column(Text, nullable=False, default="auto", server_default="auto")
+    reviewed_at: Mapped[datetime | None] = mapped_column()
 
     video: Mapped["Video"] = relationship("Video", back_populates="segments")
+    revisions: Mapped[list["SegmentRevision"]] = relationship("SegmentRevision", back_populates="segment", cascade="all, delete-orphan", passive_deletes=True)
+
+
+class SegmentRevision(Base):
+    # 세그먼트 검수 이력이다. 수정·승인·되돌리기마다 이전/이후 값을 한 줄씩 남긴다.
+    __tablename__ = "segment_revisions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    segment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("segments.id", ondelete="CASCADE"), nullable=False)
+    video_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    before_text: Mapped[str] = mapped_column(Text, nullable=False)
+    after_text: Mapped[str] = mapped_column(Text, nullable=False)
+    before_status: Mapped[str] = mapped_column(Text, nullable=False)
+    after_status: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
+
+    segment: Mapped["Segment"] = relationship("Segment", back_populates="revisions")
 
 
 class Summary(Base):
