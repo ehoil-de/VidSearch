@@ -6,11 +6,22 @@ export type AnalysisStatus =
   | 'done'
   | 'error';
 
+export type ReviewStatus = 'auto' | 'edited' | 'approved';
+
 export interface Segment {
   id: number;
   start: number; // seconds
   end: number;   // seconds
   text: string;
+  review_status?: ReviewStatus; // auto: 모델 결과 그대로, edited: 사람이 수정, approved: 사람이 확인
+  reviewed_at?: string | null;
+}
+
+export interface ReviewSummary {
+  total: number;
+  auto: number;
+  edited: number;
+  approved: number;
 }
 
 export interface SearchMatch {
@@ -36,6 +47,7 @@ export interface VideoResult {
   summary?: string | null;
   keywords?: string[];
   mvk?: string[];
+  review?: ReviewSummary;
   metadata: VideoMetadata;
 }
 

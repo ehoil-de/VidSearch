@@ -799,6 +799,10 @@ export default function App() {
         focusedClipRange={focusedClipRange}
         open={isDetailOpen}
         onClipDraftAdd={handleClipDraftAdd}
+        onVideoUpdate={(updated) => {
+          setSelectedVideo(updated);
+          updateVideo(updated.id, { result: updated.result });
+        }}
         onClose={() => {
           setIsDetailOpen(false);
           setSelectedVideo(null);

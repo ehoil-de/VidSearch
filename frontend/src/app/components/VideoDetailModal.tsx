@@ -3,7 +3,14 @@ import type { ClipDraft, ClipRange, Video, Segment } from "../types";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Separator } from "./ui/separator";
 import { ScrollArea } from "./ui/scroll-area";
-import { ChevronDown, Clock, FileVideo, Scissors, Search, Sparkles } from "lucide-react";
+import { ChevronDown, Clock, Download, FileVideo, Search, Sparkles } from "lucide-react";
+import { SegmentReviewRow, type ReviewResponse } from "./SegmentReviewRow";
+
+const EXPORT_FORMATS = [
+  { format: "srt", label: "SRT" },
+  { format: "vtt", label: "VTT" },
+  { format: "json", label: "JSON" },
+] as const;
 
 type SectionKey = "metadata" | "analysis" | "segments" | "fullText";
 
@@ -13,6 +20,7 @@ interface VideoDetailModalProps {
   open: boolean;
   onClose: () => void;
   onClipDraftAdd: (draft: ClipDraft) => void;
+  onVideoUpdate?: (video: Video) => void;
 }
 
 function formatTime(seconds: number): string {
@@ -88,7 +96,7 @@ function SectionHeader({
   );
 }
 
-export function VideoDetailModal({ video, focusedClipRange, open, onClose, onClipDraftAdd }: VideoDetailModalProps) {
+export function VideoDetailModal({ video, focusedClipRange, open, onClose, onClipDraftAdd, onVideoUpdate }: VideoDetailModalProps) {
   const [segmentQuery, setSegmentQuery] = useState("");
   const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
     metadata: true,
@@ -128,6 +136,16 @@ export function VideoDetailModal({ video, focusedClipRange, open, onClose, onCli
       startTime: segment.start,
       endTime: segment.end,
       transcriptText: segment.text.trim(),
+    });
+  };
+
+  // 검수 API 응답으로 해당 구간과 검수 집계만 바꿔 화면과 라이브러리 목록을 함께 갱신한다.
+  const handleReviewed = ({ segment, review }: ReviewResponse) => {
+    if (!video?.result) return;
+    const segments = video.result.segments.map(item => (item.id === segment.id ? segment : item));
+    onVideoUpdate?.({
+      ...video,
+      result: { ...video.result, segments, review, text: segments.map(item => item.text.trim()).filter(Boolean).join("\n") },
     });
   };
 
@@ -262,6 +280,30 @@ export function VideoDetailModal({ video, focusedClipRange, open, onClose, onCli
                   }
                   open={openSections.segments || !!focusedClipRange}
                   onToggle={() => toggleSection("segments")}
+                  action={
+                    <div className="flex items-center gap-2 shrink-0">
+                      {video.result.review && video.result.review.total > 0 && (
+                        <span
+                          className="text-xs text-muted-foreground"
+                          title={`자동 ${video.result.review.auto} · 수정 ${video.result.review.edited} · 승인 ${video.result.review.approved}`}
+                        >
+                          검수 {video.result.review.edited + video.result.review.approved}/{video.result.review.total}
+                        </span>
+                      )}
+                      {EXPORT_FORMATS.map(({ format, label }) => (
+                        <a
+                          key={format}
+                          href={`/api/videos/${video.id}/export?format=${format}`}
+                          download
+                          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors"
+                          title={format === "json" ? "검수 상태와 모델 원문을 포함한 데이터셋" : `${label} 자막 파일`}
+                        >
+                          <Download className="w-3 h-3" />
+                          {label}
+                        </a>
+                      ))}
+                    </div>
+                  }
                 />
                 {(openSections.segments || focusedClipRange) && (
                   <div className="bg-muted rounded-lg border border-border">
@@ -289,29 +331,18 @@ export function VideoDetailModal({ video, focusedClipRange, open, onClose, onCli
                     <ScrollArea className="h-96">
                     <div className="p-4 space-y-3">
                       {visibleSegments.map((segment: Segment) => (
-                        <div
+                        <SegmentReviewRow
                           key={segment.id}
-                          ref={isFocusedSegment(segment) ? focusedSegmentRef : undefined}
-                          className={`flex gap-3 group rounded-md p-2 -mx-2 transition-colors ${
-                            isFocusedSegment(segment)
-                              ? "bg-primary/15 ring-1 ring-primary/30"
-                              : "hover:bg-foreground/[0.03]"
-                          }`}
+                          videoId={video.id}
+                          segment={segment}
+                          timeLabel={formatTime(segment.start)}
+                          focused={isFocusedSegment(segment)}
+                          rowRef={isFocusedSegment(segment) ? focusedSegmentRef : undefined}
+                          onReviewed={handleReviewed}
+                          onDraftClip={() => handleDraftClip(segment)}
                         >
-                          <span className="text-xs text-primary font-mono mt-0.5 shrink-0 w-20">
-                            {formatTime(segment.start)}
-                          </span>
-                          <p className="text-sm text-muted-foreground leading-relaxed flex-1">
-                            <HighlightedText text={segment.text.trim()} query={segmentQuery} />
-                          </p>
-                          <button
-                            onClick={() => handleDraftClip(segment)}
-                            className="w-8 h-8 flex items-center justify-center rounded-md border border-border text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors shrink-0"
-                            title="클립 묶음에 담기"
-                          >
-                            <Scissors className="w-4 h-4" />
-                          </button>
-                        </div>
+                          <HighlightedText text={segment.text.trim()} query={segmentQuery} />
+                        </SegmentReviewRow>
                       ))}
                       {visibleSegments.length === 0 && (
                         <p className="text-sm text-muted-foreground text-center py-8">
