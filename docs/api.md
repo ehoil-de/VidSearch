@@ -101,9 +101,12 @@ uploading → extracting → transcribing → completed
         "id": 0,
         "start": 0.0,
         "end": 3.5,
-        "text": "안녕하세요"
+        "text": "안녕하세요",
+        "review_status": "auto",
+        "reviewed_at": null
       }
     ],
+    "review": {"total": 1, "auto": 1, "edited": 0, "approved": 0},
     "thumbnail_url": "/images/abc123.jpg",
     "summary": "이 영상은 ...",
     "keywords": ["키워드1", "키워드2"],
@@ -151,9 +154,7 @@ uploading → extracting → transcribing → completed
 #### `DELETE /videos/{video_id}`
 
 저장된 영상 정보와 연관 DB 레코드를 삭제한다.
-소유권 확인 후 영상에 기록된 S3 원본·썸네일을 삭제하고 DB 레코드를 삭제한다. S3 삭제가 실패하면 `503`을 반환하고 DB를 유지한다. S3 경로가 없는 기존 데이터는 로컬 썸네일만 정리한다. 분석 중 생성되는 임시 오디오·메타데이터·전사 파일은 기존처럼 정리한다.
-
-- `backend/uploads/images/<id>.jpg`
+소유권 확인 후 저장소의 원본·썸네일과 `artifacts/`(메타데이터·전사 결과)를 삭제한 뒤 DB 레코드를 삭제한다. 저장소 삭제가 실패하면 `503`을 반환하고 DB를 유지한다. S3 경로가 없는 로컬 데이터는 `backend/uploads/images/<id>.jpg` 썸네일도 정리한다. 세그먼트 검수 이력(`segment_revisions`)은 CASCADE로 함께 삭제된다.
 
 **응답** `200 OK`
 
@@ -365,6 +366,86 @@ Google Drive 파일 ID를 받아 영상 분석을 시작한다. 서버는 `files
 | `prompt` | string | N | 전사 힌트 |
 | `note` | string | N | 전사를 끈 경우 저장할 메모 |
 | `folder_id` | string | N | 분석 결과를 저장할 VidSearch 내부 폴더 ID |
+
+---
+
+### 전사 검수·내보내기
+
+Whisper·LLM이 만든 전사 세그먼트를 **자동 라벨**로 보고, 사람이 수정하거나 확인하는 검수 흐름이다. 모든 변경은 `segment_revisions`에 이전·이후 값과 수정자로 남는다. 분석이 끝난(`completed`) 본인 영상만 대상이며, 다른 사용자의 영상은 `404`, 분석 중인 영상은 `409`를 반환한다.
+
+| `review_status` | 의미 |
+|-----------------|------|
+| `auto` | 모델 결과 그대로 |
+| `edited` | 사람이 텍스트를 수정함 |
+| `approved` | 사람이 확인하고 승인함 |
+
+검수 엔드포인트의 응답은 모두 같은 형태다.
+
+```json
+{
+  "segment": {"id": 1, "start": 4.5, "end": 9.25, "text": "this is VidSearch", "review_status": "edited", "reviewed_at": "2026-12-17T04:00:00"},
+  "review": {"total": 3, "auto": 2, "edited": 1, "approved": 0}
+}
+```
+
+#### `PATCH /videos/{video_id}/segments/{index}`
+
+세그먼트 텍스트를 수정하고 상태를 `edited`로 바꾼다. 영상의 `full_text`와 의미 검색 문서(`SEARCH_MODE=hybrid`일 때)도 같은 트랜잭션에서 갱신한다.
+
+```json
+{"text": "this is VidSearch", "base_text": "this is vid search"}
+```
+
+- `base_text`(선택): 편집을 시작할 때 본 텍스트. 현재 값과 다르면 다른 곳에서 먼저 수정된 것으로 보고 `409`를 반환해 덮어쓰지 않는다.
+- 빈 텍스트, 5000자 초과는 `400`. 공백만 다른 같은 텍스트는 이력 없이 그대로 반환한다.
+
+#### `POST /videos/{video_id}/segments/{index}/approve`
+
+현재 텍스트를 검수 완료로 승인한다(`approved`). 이미 승인된 구간은 이력을 늘리지 않는다.
+
+#### `POST /videos/{video_id}/segments/{index}/revert`
+
+모델이 처음 만든 텍스트로 되돌리고 상태를 `auto`로 돌린다. 되돌린 기록도 이력에 남는다. 수정 이력이 없으면 아무것도 바꾸지 않는다.
+
+#### `GET /videos/{video_id}/segments/{index}/revisions`
+
+세그먼트의 검수 이력을 최신순으로 반환한다.
+
+```json
+{
+  "segment": {"id": 1, "text": "this is VidSearch", "review_status": "approved"},
+  "revisions": [
+    {"id": "uuid", "action": "approve", "before_text": "this is VidSearch", "after_text": "this is VidSearch", "before_status": "edited", "after_status": "approved", "user_id": "uuid", "created_at": "2026-12-17T04:01:00"},
+    {"id": "uuid", "action": "edit", "before_text": "this is vid search", "after_text": "this is VidSearch", "before_status": "auto", "after_status": "edited", "user_id": "uuid", "created_at": "2026-12-17T04:00:00"}
+  ]
+}
+```
+
+#### `GET /videos/{video_id}/export`
+
+검수된 전사를 파일로 내려받는다. 저장된 파일이 아니라 요청 시점의 최신 검수 결과로 만든다.
+
+| 쿼리 | 값 | 설명 |
+|------|----|------|
+| `format` | `srt`(기본) / `vtt` / `json` | 그 외 값은 `422` |
+| `approved_only` | `false`(기본) / `true` | `true`면 승인된 구간만 내보냄 |
+
+- 응답은 `Content-Disposition: attachment`로 내려간다. 한글 파일명은 `filename*=UTF-8''...`로 보낸다.
+- SRT·VTT: 자막 형식을 깨뜨리는 빈 줄과 `-->`는 정리한다.
+- JSON: 학습·평가용 데이터셋 형식(`vidsearch.transcript.v1`). 사람이 고친 구간도 `model_text`에 모델 원문을 남겨 모델 오류 분석에 쓸 수 있다.
+
+```json
+{
+  "schema": "vidsearch.transcript.v1",
+  "exported_at": "2026-12-17T04:05:00Z",
+  "video": {"id": "uuid", "filename": "lecture.mp4", "duration": 30.0, "language": "ko", "width": 1920, "height": 1080},
+  "annotations": {"summary": "요약", "keywords": ["키워드"], "mvk": ["핵심"]},
+  "review": {"total": 3, "auto": 1, "edited": 0, "approved": 2, "approved_only": false},
+  "segments": [
+    {"index": 1, "start": 4.5, "end": 9.25, "text": "this is VidSearch", "review_status": "approved", "reviewed_at": "2026-12-17T04:01:00", "model_text": "this is vid search"}
+  ]
+}
+```
 
 ---
 

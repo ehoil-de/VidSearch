@@ -158,6 +158,17 @@ users/{user_id}/videos/{video_id}/
 - 검색어가 비어 있으면 `/videos`, 검색어가 있으면 `/search`를 호출한다.
 - 검색 결과는 영상별로 그룹핑되며, 매칭된 모든 세그먼트와 키워드를 함께 표시한다.
 - 상세 모달과 검색 결과에서 선택한 구간은 클립 트레이에 모이고, 사용자는 이를 하나의 클립 라이브러리로 저장할 수 있다.
+- 상세 모달의 전사 결과에서 구간별로 수정·승인·되돌리기를 하고, 검수 진행률을 확인하며, SRT·VTT·JSON으로 내보낼 수 있다.
+
+**전사 검수·내보내기 (`backend/api/review.py`)**
+
+- Whisper·LLM이 만든 세그먼트를 자동 라벨(`auto`)로 보고, 사람이 수정(`edited`)하거나 승인(`approved`)하는 검수 흐름이다.
+- 수정·승인·되돌리기는 `segment_revisions`에 이전·이후 값, 수정자, 시각으로 남는다. 되돌리기는 이 이력의 첫 값(모델 원문)을 사용한다.
+- 편집을 시작할 때 본 텍스트(`base_text`)를 함께 보내, 그 사이 다른 곳에서 바뀌었으면 덮어쓰지 않고 `409`를 반환한다.
+- 텍스트를 고치면 `full_text`와 의미 검색 문서를 같은 트랜잭션에서 갱신해, 검색 결과에도 바로 반영된다.
+- 내보내기는 자막(SRT·VTT)과 학습용 JSON 데이터셋(`vidsearch.transcript.v1`)을 지원한다. JSON에는 검수 상태와 모델 원문(`model_text`)을 함께 담고, `approved_only=true`로 승인된 구간만 뽑을 수 있다.
+
+![전사 검수 화면](docs/images/transcript-review.png)
 - 클립 라이브러리 상세 화면에서는 포함된 클립, 원본 영상, 저장 위치, 타임스탬프, 구간 전사 텍스트를 확인하고 원본 영상의 해당 전사 위치로 이동할 수 있다.
 
 ---
@@ -178,7 +189,8 @@ users/{user_id}/videos/{video_id}/
 - `backend/api/auth.py`: Google 로그인, 세션 조회·로그아웃, 공통 인증 및 클라우드 OAuth state 검증
 - `backend/api/dropbox.py`: Dropbox OAuth, 파일 브라우징, Dropbox 분석 시작 API
 - `backend/api/google_drive.py`: Google Drive OAuth, 파일 브라우징, Google Drive 분석 시작 API
-- `backend/db/models.py`: SQLAlchemy ORM 모델 (User, AuthSession, Video, Segment, Summary, Folder, ClipLibrary, ClipLibraryItem, CloudToken)
+- `backend/api/review.py`: 전사 세그먼트 검수(수정·승인·되돌리기·이력)와 SRT·VTT·JSON 내보내기 API
+- `backend/db/models.py`: SQLAlchemy ORM 모델 (User, AuthSession, Video, Segment, SegmentRevision, Summary, Folder, ClipLibrary, ClipLibraryItem, CloudToken)
 - `backend/db/database.py`: 비동기 DB 엔진 및 세션 설정
 - `backend/alembic/`: Alembic 마이그레이션 파일
 - `backend/tests/`: backend `unittest` 테스트
@@ -209,7 +221,7 @@ users/{user_id}/videos/{video_id}/
 - 검색은 PostgreSQL `ILIKE` 기반 문자열 검색이며, 의미 기반 검색(pgvector)이나 랭킹 고도화는 아직 없다.
 - 영상·폴더·클립·클립 라이브러리·클라우드 토큰은 사용자별로 분리된다. 기존 `user_id IS NULL` 데이터는 자동 재할당하지 않아 로그인 사용자에게 표시되지 않는다.
 - 쿠키는 로컬 개발용 설정이며, 운영 HTTPS 배포 시 Secure 설정과 OAuth 콜백 URL을 조정해야 한다.
-- 클립 라이브러리는 원본 영상의 타임스탬프 구간을 참조하는 메타데이터 중심 기능이며, 공유 링크와 실제 영상 구간 내보내기는 아직 없다.
+- 클립 라이브러리는 원본 영상의 타임스탬프 구간을 참조하는 메타데이터 중심 기능이며, 공유 링크와 실제 영상 구간 내보내기는 아직 없다. 전사 텍스트 내보내기(SRT·VTT·JSON)는 지원한다.
 - legacy `clips` API와 테이블은 호환성/정리 전 단계로 남아 있지만, 현재 프론트엔드의 주 흐름은 `clip_libraries` 기반이다.
 
 ---
@@ -218,7 +230,7 @@ users/{user_id}/videos/{video_id}/
 
 - 검색 랭킹 개선 및 pgvector 기반 의미 검색 추가
 - 클라우드 기반 미디어 소스 안정화 및 권한 범위 축소
-- 클립 공유 링크 및 구간 내보내기 기능 구현
+- 클립 공유 링크 및 영상 구간 내보내기 기능 구현
 
 ---
 

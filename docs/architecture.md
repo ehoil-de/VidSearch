@@ -25,7 +25,7 @@
 현재 아직 없는 것:
 
 - Vimeo 연동
-- 클립 공유 링크 및 실제 영상 구간 내보내기
+- 클립 공유 링크 및 실제 영상 구간 내보내기 (전사 텍스트의 SRT·VTT·JSON 내보내기는 구현됨)
 
 ## 목표 아키텍처
 
@@ -170,9 +170,27 @@ PostgreSQL + SQLAlchemy (async) + Alembic을 사용한다.
 | end_time | FLOAT | 종료 시각 (초) |
 | text | TEXT | 구간 전사 텍스트 |
 | keyword | TEXT[] nullable | 세그먼트 단위 키워드 확장용 컬럼, 현재는 미사용 |
+| review_status | TEXT | 검수 상태: `auto`(모델 결과) / `edited`(사람이 수정) / `approved`(사람이 승인) |
+| reviewed_at | TIMESTAMP nullable | 마지막 검수 시각 |
 
 - 백엔드 검색 API의 핵심 기반
 - 추후 pgvector 도입 시 `embedding vector(1536)` 컬럼 추가 예정
+
+**segment_revisions** (segments 1:N, ON DELETE CASCADE)
+
+| 컬럼 | 타입 | 설명 |
+|------|------|------|
+| id | UUID PK | 고유 식별자 |
+| segment_id | UUID FK | segments.id 참조 |
+| video_id | UUID FK | videos.id 참조 (영상 단위 이력 조회·내보내기용) |
+| user_id | UUID FK nullable | 수정한 사용자, 사용자 삭제 시 NULL |
+| action | TEXT | `edit` / `approve` / `revert` |
+| before_text, after_text | TEXT | 변경 전·후 텍스트 |
+| before_status, after_status | TEXT | 변경 전·후 검수 상태 |
+| created_at | TIMESTAMP | 변경 시각 |
+
+- 세그먼트의 첫 이력의 `before_text`가 모델이 처음 만든 원문이다. 되돌리기와 JSON 내보내기의 `model_text`에 사용한다.
+- 라벨링 도구의 검수 이력처럼, 누가 언제 무엇을 바꿨는지 추적하고 모델 원문과 사람의 수정을 비교할 수 있다.
 
 **summaries** (videos 1:1, ON DELETE CASCADE)
 
