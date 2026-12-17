@@ -7,7 +7,8 @@ from backend.db.database import AsyncSessionLocal
 from backend.db.models import Segment, Summary, Video
 from backend.search import embeddings, indexing
 from backend.worker import job_state
-from backend.worker.services import cloud_download, storage
+from backend.worker.services import cloud_download
+from backend.storage import media as storage
 from backend.worker.worker import analyze_video
 
 

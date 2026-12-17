@@ -7,7 +7,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from backend.worker.services.storage import MediaStorageError, storage_enabled
+from backend.storage.media import MediaStorageError, storage_enabled
 
 
 class QueueError(RuntimeError):

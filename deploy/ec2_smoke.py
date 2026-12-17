@@ -21,7 +21,7 @@ from sqlalchemy import func, select, text
 from backend.api import auth
 from backend.db.database import AsyncSessionLocal, engine
 from backend.db.models import AnalysisJob, AuthSession, Summary, User, Video
-from backend.worker.services import storage
+from backend.storage import media as storage
 
 
 async def snapshot():

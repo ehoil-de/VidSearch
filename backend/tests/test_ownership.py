@@ -15,8 +15,9 @@ from botocore.exceptions import NoCredentialsError
 from fastapi.routing import APIRoute
 from sqlalchemy import ARRAY, JSON, create_engine, event, select
 from sqlalchemy.orm import Session
-from backend.worker.services.storage import MediaStorageError
-from backend.worker.services import storage
+from backend.storage.media import MediaStorageError
+from backend.storage import media as storage
+from backend.storage import s3 as s3_backend
 
 from backend.api import auth, dropbox, google_drive, main
 from backend.db.database import Base, get_db
@@ -584,7 +585,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                     s3.upload_file.side_effect = upload
                     with (
                         patch.dict(os.environ, {"MEDIA_STORAGE": "s3", "S3_BUCKET": "test-bucket"}),
-                        patch.object(storage, "s3_client", return_value=s3),
+                        patch.object(s3_backend, "s3_client", return_value=s3),
                         patch.object(module, "AsyncSessionLocal", return_value=self.db),
                         patch.object(module, "analyze_video", side_effect=analyze),
                         patch.object(module, "UPLOAD_DIR", Path(self.tempdir)),

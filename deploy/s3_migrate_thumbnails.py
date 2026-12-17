@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from backend.db.database import AsyncSessionLocal, engine
 from backend.db.models import Video
-from backend.worker.services.storage import s3_client, storage_enabled, store_thumbnail
+from backend.storage.media import s3_client, storage_enabled, store_thumbnail
 
 
 async def migrate(apply: bool):

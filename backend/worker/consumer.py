@@ -7,7 +7,7 @@ import logging
 from backend.db.database import engine
 from backend.worker import job_state, jobs
 from backend.worker.services import queue
-from backend.worker.services.storage import MediaStorageError
+from backend.storage.media import MediaStorageError
 
 logger = logging.getLogger(__name__)
 

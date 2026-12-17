@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from backend.worker.worker import analyze_video
 from backend.worker.services.analysis import analyze_clip_library, analyze_clip_text
-from backend.worker.services.storage import MediaObjectNotFound, MediaStorageError, delete_media, download_source, store_source, store_thumbnail, thumbnail_url
+from backend.storage.media import MediaObjectNotFound, MediaStorageError, delete_media, download_source, store_source, store_thumbnail, thumbnail_url
 from backend.worker.services.queue import QueueError, queue_enabled
 from backend.worker.job_state import create_job, dispatch
 from backend.db.database import get_db, AsyncSessionLocal

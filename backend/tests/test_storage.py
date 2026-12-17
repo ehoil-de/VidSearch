@@ -9,7 +9,8 @@ from urllib.parse import parse_qs, urlparse
 
 from botocore.exceptions import ClientError, NoCredentialsError
 from boto3.exceptions import S3UploadFailedError
-from backend.worker.services import storage
+from backend.storage import media as storage
+from backend.storage import s3 as s3_backend
 
 
 class PresignConfigurationTests(unittest.TestCase):
@@ -31,7 +32,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(os.environ, {"MEDIA_STORAGE": "s3", "S3_BUCKET": "test-bucket"}))
         self.video = SimpleNamespace(id=uuid.uuid4(), user_id=uuid.uuid4(), storage_bucket=None, source_object_key=None, thumbnail_object_key=None)
         self.client = Mock()
-        self.enterContext(patch.object(storage, "s3_client", return_value=self.client))
+        self.enterContext(patch.object(s3_backend, "s3_client", return_value=self.client))
 
     async def test_upload_uses_server_generated_owner_path_and_encryption(self):
         """S3 원본·썸네일 경로를 사용자와 영상 ID로 만들고 암호화를 지정하는지 확인합니다."""

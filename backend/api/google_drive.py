@@ -14,7 +14,7 @@ from backend.db.database import AsyncSessionLocal, get_db
 from backend.db.models import CloudToken, Folder, Segment, Summary, User, Video
 from backend.api.auth import cloud_oauth_redirect, require_user, valid_cloud_oauth_state
 from backend.worker.worker import analyze_video
-from backend.worker.services.storage import store_source, store_thumbnail
+from backend.storage.media import store_source, store_thumbnail
 from backend.worker.services.queue import queue_enabled
 from backend.worker.job_state import create_job, dispatch
 

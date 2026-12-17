@@ -19,7 +19,8 @@ from backend.api import auth, main
 from backend.db.database import AsyncSessionLocal, engine
 from backend.db.models import AnalysisJob, AuthSession, Summary, User, Video
 from backend.worker import job_state
-from backend.worker.services import queue, storage
+from backend.worker.services import queue
+from backend.storage import media as storage
 from deploy.s3_smoke import database_snapshot, object_bytes
 
 

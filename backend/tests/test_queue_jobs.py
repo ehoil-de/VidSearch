@@ -19,7 +19,9 @@ from backend.db.database import Base, get_db
 from backend.db.models import AnalysisJob, AuthSession, CloudToken, Segment, Summary, User, Video
 from backend.tests import test_ownership as fixtures
 from backend.worker import consumer, job_state, jobs
-from backend.worker.services import cloud_download, queue, storage
+from backend.worker.services import cloud_download, queue
+from backend.storage import media as storage
+from backend.storage import s3 as s3_backend
 
 
 class QueueJobsTests(unittest.IsolatedAsyncioTestCase):
@@ -62,7 +64,7 @@ class QueueJobsTests(unittest.IsolatedAsyncioTestCase):
         self.s3 = Mock()
         self.s3.upload_file.side_effect = lambda path, bucket, key, **_: self.objects.__setitem__((bucket, key), Path(path).read_bytes())
         self.s3.download_file.side_effect = lambda bucket, key, path: Path(path).write_bytes(self.objects[(bucket, key)])
-        self.enterContext(patch.object(storage, "s3_client", return_value=self.s3))
+        self.enterContext(patch.object(s3_backend, "s3_client", return_value=self.s3))
 
         async def analyze(path, **options):
             self.assertEqual(path.read_bytes(), b"video")

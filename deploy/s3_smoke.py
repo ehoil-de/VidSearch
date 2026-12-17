@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from backend.api import auth, main
 from backend.db.database import engine, get_db
 from backend.db.models import AuthSession, User, Video
-from backend.worker.services import storage
+from backend.storage import media as storage
 from deploy.rds_migrate import connect, read_target, snapshot
 
 
