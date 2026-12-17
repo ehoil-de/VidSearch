@@ -56,6 +56,9 @@ aws-smoke:  ## EC2 웹·API·상시 Worker·RDS·S3·SQS 실제 검증
 aws-tunnel:  ## localhost:5173으로 EC2 시연 접속 (Ctrl+C로 터널 종료)
 	$(PYTHON) -m deploy.ec2_deploy tunnel
 
+aws-db:  ## EC2 RDS 현황 조회 (pgvector·임베딩 상태 출력)
+	$(PYTHON) -m deploy.ec2_deploy db_query
+
 aws-status:  ## 시연 EC2 상태 확인
 	$(PYTHON) -m deploy.ec2_deploy status
 
@@ -87,4 +90,5 @@ demo-logs:  ## 데모 API/프론트 로그 확인
 help:  ## 사용 가능한 명령어 출력
 	@grep -E '^[a-zA-Z_%\-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-30s %s\n", $$1, $$2}'
 
-.PHONY: dev api frontend install install-backend install-frontend test test-backend test-backend-report test-frontend queue-worker aws-package aws-deploy aws-smoke aws-tunnel aws-status aws-stop aws-start demo-config demo-build demo-up demo-down demo-logs help
+.PHONY: dev api frontend install install-backend install-frontend test test-backend test-backend-report test-frontend queue-worker aws-package aws-deploy aws-smoke aws-tunnel aws-db aws-status aws-stop aws-start demo-config demo-build demo-up demo-down demo-logs help
+

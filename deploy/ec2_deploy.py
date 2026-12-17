@@ -153,9 +153,36 @@ def tunnel():
     os.execvpe("aws", ["aws", "ssm", "start-session", "--profile", PROFILE, "--region", REGION, "--target", target, "--document-name", "AWS-StartPortForwardingSession", "--parameters", json.dumps({"portNumber": ["5173"], "localPortNumber": ["5173"]})], environment)
 
 
+def db_query():
+    py = (
+        "import asyncio\n"
+        "from backend.db.database import AsyncSessionLocal\n"
+        "from backend.db.models import Video, SearchDocument\n"
+        "from sqlalchemy import select, func, text\n"
+        "async def main():\n"
+        "    async with AsyncSessionLocal() as db:\n"
+        "        ext=(await db.execute(text(\"SELECT extname,extversion FROM pg_extension WHERE extname='vector'\"))).fetchone()\n"
+        "        print('=== pgvector ===')\n"
+        "        print('  설치:',('있음 '+ext.extversion) if ext else '없음')\n"
+        "        states=(await db.execute(select(SearchDocument.state,func.count().label('n')).group_by(SearchDocument.state))).all()\n"
+        "        print('\\n=== search_documents 상태 ===')\n"
+        "        [print(f'  {r.state}: {r.n}개') for r in states]\n"
+        "        rows=(await db.execute(select(Video.filename,SearchDocument.kind,SearchDocument.state,SearchDocument.model).join(SearchDocument,SearchDocument.video_id==Video.id).order_by(Video.filename,SearchDocument.kind))).all()\n"
+        "        print('\\n=== 임베딩 목록 ===')\n"
+        "        [print(f'  [{r.state}] {r.filename} / {r.kind}') for r in rows]\n"
+        "asyncio.run(main())\n"
+    )
+    escaped = py.replace("'", "'\\''")
+    script = f"docker exec vidsearch-api-1 python3 -c '{escaped}'"
+    result = run_remote(script, "db-query", timeout=60)
+    print(result["StandardOutputContent"])
+    if result["StandardErrorContent"]:
+        print("STDERR:", result["StandardErrorContent"][:400])
+
+
 def main():
     parser = argparse.ArgumentParser(description="VidSearch EC2 배포와 SSM 시연 접속")
-    parser.add_argument("action", choices=["package", "deploy", "smoke", "tunnel", "status", "stop", "start"])
+    parser.add_argument("action", choices=["package", "deploy", "smoke", "tunnel", "db_query", "status", "stop", "start"])
     action = parser.parse_args().action
     if action == "package":
         package()
@@ -165,6 +192,8 @@ def main():
         smoke()
     elif action == "tunnel":
         tunnel()
+    elif action == "db_query":
+        db_query()
     elif action in {"stop", "start"}:
         target = instance_id()
         getattr(client("ec2"), action + "_instances")(InstanceIds=[target])
