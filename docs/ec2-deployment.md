@@ -12,7 +12,7 @@
 | OS | Amazon Linux 2023, x86_64 |
 | 루트 디스크 | 암호화 gp3 16GiB, 인스턴스 삭제 시 함께 삭제 |
 | CPU 크레딧 | standard, unlimited 추가 CPU 과금 사용 안 함 |
-| 앱 보안 그룹 | `sg-0b1f638070a86a179`, 인바운드 없음 |
+| 앱 보안 그룹 | `sg-xxxxxxxxxxxxxxxxx`, 인바운드 없음 |
 | 메타데이터 | IMDSv2 필수, 컨테이너용 hop limit 2 |
 | Compose | `v5.7.1`, 공식 릴리스 SHA-256 검증 |
 | 웹 주소 | SSM 터널이 열린 PC의 `http://localhost:5173` |
