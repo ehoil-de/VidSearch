@@ -24,6 +24,7 @@ from backend.db.models import AnalysisJob, Clip, ClipLibrary, ClipLibraryItem, F
 from backend.api.auth import require_user, router as auth_router
 from backend.api.dropbox import router as dropbox_router
 from backend.api.google_drive import router as google_drive_router
+from backend.api.review import review_counts, router as review_router, serialize_segment
 from backend.search import embeddings, indexing, retrieval
 
 app = FastAPI()
@@ -44,6 +45,7 @@ app.add_middleware(
 app.include_router(dropbox_router)
 app.include_router(google_drive_router)
 app.include_router(auth_router)
+app.include_router(review_router)
 
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 UPLOAD_DIR = Path("/tmp/vidsearch")
@@ -143,10 +145,8 @@ class FolderMove(BaseModel):
 def _serialize_video_result(video: Video, summary_row: Summary | None, segments: list[Segment]) -> dict:
     return {
         "text": video.full_text,
-        "segments": [
-            {"id": seg.index, "start": seg.start_time, "end": seg.end_time, "text": seg.text}
-            for seg in segments
-        ],
+        "segments": [serialize_segment(seg) for seg in segments],
+        "review": review_counts(segments),
         "thumbnail_url": video.thumbnail_url,
         "summary": summary_row.summary if summary_row else None,
         "keywords": summary_row.keywords if summary_row else [],
