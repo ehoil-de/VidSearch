@@ -24,6 +24,18 @@ export interface ReviewSummary {
   approved: number;
 }
 
+export type ReviewErrorCategory = "spacing" | "punctuation" | "number" | "latin" | "other";
+
+// 사람이 확인한 구간에서 모델 원문과 확정 텍스트를 비교한 결과
+export interface ReviewMetrics {
+  reviewed: number;
+  changed: number;
+  segment_error_rate: number | null;
+  cer: number | null;
+  normalized_cer: number | null;
+  categories: Record<ReviewErrorCategory, number>;
+}
+
 export interface SearchMatch {
   matchTypes?: string[];
   matchedKeywords?: string[];

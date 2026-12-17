@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ClipDraft, ClipRange, Video, Segment } from "../types";
+import type { ClipDraft, ClipRange, ReviewErrorCategory, ReviewMetrics, Video, Segment } from "../types";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Separator } from "./ui/separator";
 import { ScrollArea } from "./ui/scroll-area";
@@ -11,6 +11,16 @@ const EXPORT_FORMATS = [
   { format: "vtt", label: "VTT" },
   { format: "json", label: "JSON" },
 ] as const;
+
+const ERROR_CATEGORY_LABELS: Record<ReviewErrorCategory, string> = {
+  spacing: "띄어쓰기",
+  punctuation: "문장부호·대소문자",
+  number: "숫자",
+  latin: "영문",
+  other: "그 외 글자",
+};
+
+const percent = (value: number | null) => (value === null ? "-" : `${(value * 100).toFixed(1)}%`);
 
 type SectionKey = "metadata" | "analysis" | "segments" | "fullText";
 
@@ -105,6 +115,13 @@ export function VideoDetailModal({ video, focusedClipRange, open, onClose, onCli
     fullText: false,
   });
   const focusedSegmentRef = useRef<HTMLDivElement | null>(null);
+  const [loadedMetrics, setLoadedMetrics] = useState<{ videoId: string; metrics: ReviewMetrics | null } | null>(null);
+  const videoId = video?.id;
+  // 다른 영상의 지표가 잠깐이라도 보이지 않게 영상 ID가 같을 때만 쓴다.
+  const reviewMetrics = loadedMetrics && loadedMetrics.videoId === videoId ? loadedMetrics.metrics : null;
+  const segmentsVisible = openSections.segments || !!focusedClipRange;
+  // 검수 집계나 전사 텍스트가 바뀌면 지표를 다시 불러온다.
+  const reviewKey = video?.result?.review ? `${JSON.stringify(video.result.review)}:${video.result.text}` : "";
 
   const visibleSegments = useMemo(() => {
     const query = segmentQuery.trim().toLowerCase();
@@ -113,6 +130,18 @@ export function VideoDetailModal({ video, focusedClipRange, open, onClose, onCli
     if (!query) return video.result.segments;
     return video.result.segments.filter(segment => segment.text.toLowerCase().includes(query));
   }, [focusedClipRange, segmentQuery, video]);
+
+  useEffect(() => {
+    if (!open || !videoId || !segmentsVisible || !reviewKey) return;
+    const controller = new AbortController();
+    fetch(`/api/videos/${videoId}/review/metrics`, { signal: controller.signal })
+      .then(response => (response.ok ? response.json() : null))
+      .then((metrics: ReviewMetrics | null) => setLoadedMetrics({ videoId, metrics }))
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadedMetrics({ videoId, metrics: null });
+      });
+    return () => controller.abort();
+  }, [open, videoId, segmentsVisible, reviewKey]);
 
   const isFocusedSegment = (segment: Segment) => {
     if (!focusedClipRange) return false;
@@ -288,6 +317,20 @@ export function VideoDetailModal({ video, focusedClipRange, open, onClose, onCli
                           title={`자동 ${video.result.review.auto} · 수정 ${video.result.review.edited} · 승인 ${video.result.review.approved}`}
                         >
                           검수 {video.result.review.edited + video.result.review.approved}/{video.result.review.total}
+                        </span>
+                      )}
+                      {reviewMetrics && reviewMetrics.reviewed > 0 && (
+                        <span
+                          className="text-xs text-muted-foreground"
+                          title={[
+                            `검수한 ${reviewMetrics.reviewed}개 구간 중 ${reviewMetrics.changed}개를 사람이 수정`,
+                            `글자 오류율(CER) ${percent(reviewMetrics.cer)}, 띄어쓰기·문장부호 제외 ${percent(reviewMetrics.normalized_cer)}`,
+                            ...(Object.keys(ERROR_CATEGORY_LABELS) as ReviewErrorCategory[])
+                              .filter(category => reviewMetrics.categories[category] > 0)
+                              .map(category => `${ERROR_CATEGORY_LABELS[category]} ${reviewMetrics.categories[category]}건`),
+                          ].join("\n")}
+                        >
+                          모델 오류 {reviewMetrics.changed}/{reviewMetrics.reviewed} · CER {percent(reviewMetrics.cer)}
                         </span>
                       )}
                       {EXPORT_FORMATS.map(({ format, label }) => (
