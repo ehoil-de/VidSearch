@@ -8,7 +8,7 @@ import httpx
 from sqlalchemy import ARRAY, JSON, create_engine, event, select
 from sqlalchemy.orm import Session
 
-from backend.api import auth, main, review
+from backend.api import auth, main, review, review_metrics
 from backend.db.database import Base, get_db
 from backend.db.models import AuthSession, Segment, SegmentRevision, Summary, User, Video
 from backend.tests.test_ownership import DatabaseSession
@@ -208,6 +208,42 @@ class ReviewApiTests(unittest.IsolatedAsyncioTestCase):
         self.login(1)
         response = await self.client.get(f"/videos/{self.video.id}/export")
         self.assertEqual(response.status_code, 404)
+
+
+    async def test_metrics_compare_reviewed_text_with_model_text(self):
+        """검수한 구간만 모델 원문과 비교하고, 되돌린 구간과 검수 전 구간은 제외하는지 확인합니다."""
+        empty = await self.client.get(f"/videos/{self.video.id}/review/metrics")
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual((empty.json()["reviewed"], empty.json()["cer"], empty.json()["segments"]), (0, None, []))
+
+        await self.client.post(self.url(0, "/approve"))
+        await self.client.patch(self.url(1), json={"text": "this is VidSearch"})
+        await self.client.patch(self.url(2), json={"text": "good bye"})
+        await self.client.post(self.url(2, "/revert"))
+        body = (await self.client.get(f"/videos/{self.video.id}/review/metrics")).json()
+        self.assertEqual((body["total_segments"], body["reviewed"], body["changed"]), (3, 2, 1))
+        self.assertEqual(body["segment_error_rate"], 0.5)
+        # "this is vid search" -> "this is VidSearch": 대소문자 2글자 치환 + 공백 1글자 삭제
+        self.assertEqual(body["cer"], round(3 / (len("hello world") + len("this is VidSearch")), 4))
+        self.assertEqual(body["normalized_cer"], 0.0)
+        self.assertEqual(body["categories"]["punctuation"], 1)
+        self.assertEqual([(item["index"], item["model_text"], item["categories"]) for item in body["segments"]], [(1, "this is vid search", ["punctuation"])])
+
+    async def test_user_metrics_aggregate_only_own_completed_videos(self):
+        """사용자 전체 지표가 본인의 완료 영상만 합치고 영상별 요약을 주는지 확인합니다."""
+        other = Video(id=uuid.uuid4(), user=self.users[1], filename="other.mp4", filesize=1, status="completed")
+        other.segments = [Segment(index=0, start_time=0, end_time=1, text="other", review_status="approved")]
+        self.session.add(other)
+        self.session.commit()
+        await self.client.patch(self.url(0), json={"text": "hello world 2"})
+        body = (await self.client.get("/review/metrics")).json()
+        self.assertEqual((body["reviewed"], body["changed"], body["categories"]["number"]), (1, 1, 1))
+        self.assertEqual([(item["filename"], item["reviewed"]) for item in body["videos"]], [("lecture.mp4", 1)])
+
+        self.login(1)
+        self.assertEqual((await self.client.get(f"/videos/{self.video.id}/review/metrics")).status_code, 404)
+        self.assertEqual((await self.client.get(f"/videos/{self.pending.id}/review/metrics")).status_code, 404)
+        self.assertEqual((await self.client.get("/review/metrics")).json()["videos"], [{"video_id": str(other.id), "filename": "other.mp4", **review_metrics.aggregate([review_metrics.compare("other", "other")])}])
 
 
 class ExportFormatTests(unittest.TestCase):

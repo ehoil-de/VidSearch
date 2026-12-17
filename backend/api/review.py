@@ -99,6 +99,19 @@ async def video_segments(db: AsyncSession, video: Video) -> list[Segment]:
     return list((await db.execute(select(Segment).where(Segment.video_id == video.id).order_by(Segment.index))).scalars())
 
 
+async def model_originals(db: AsyncSession, video_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """세그먼트별 모델 원문. 첫 변경 이력의 before_text이며, 이력이 없으면 현재 텍스트가 곧 원문이다."""
+    if not video_ids:
+        return {}
+    revisions = (await db.execute(
+        select(SegmentRevision).where(SegmentRevision.video_id.in_(video_ids)).order_by(SegmentRevision.created_at, SegmentRevision.id)
+    )).scalars()
+    originals: dict[uuid.UUID, str] = {}
+    for revision in revisions:
+        originals.setdefault(revision.segment_id, revision.before_text)
+    return originals
+
+
 def record(db: AsyncSession, segment: Segment, user: User, action: str, after_text: str, after_status: str) -> None:
     db.add(SegmentRevision(
         segment_id=segment.id, video_id=segment.video_id, user_id=user.id, action=action,
@@ -291,12 +304,7 @@ async def export_transcript(
         body = format_vtt(segments)
     else:
         summary = (await db.execute(select(Summary).where(Summary.video_id == video.id))).scalar_one_or_none()
-        revisions = (await db.execute(
-            select(SegmentRevision).where(SegmentRevision.video_id == video.id).order_by(SegmentRevision.created_at, SegmentRevision.id)
-        )).scalars()
-        originals: dict[uuid.UUID, str] = {}
-        for revision in revisions:
-            originals.setdefault(revision.segment_id, revision.before_text)
+        originals = await model_originals(db, [video.id])
         body = json.dumps(build_dataset(video, summary, segments, all_segments, originals, approved_only), ensure_ascii=False, indent=2)
     return Response(
         content=body,

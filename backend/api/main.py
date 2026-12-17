@@ -25,6 +25,7 @@ from backend.api.auth import require_user, router as auth_router
 from backend.api.dropbox import router as dropbox_router
 from backend.api.google_drive import router as google_drive_router
 from backend.api.review import review_counts, router as review_router, serialize_segment
+from backend.api.review_metrics import router as review_metrics_router
 from backend.search import embeddings, indexing, retrieval
 
 app = FastAPI()
@@ -46,6 +47,7 @@ app.include_router(dropbox_router)
 app.include_router(google_drive_router)
 app.include_router(auth_router)
 app.include_router(review_router)
+app.include_router(review_metrics_router)
 
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 UPLOAD_DIR = Path("/tmp/vidsearch")
