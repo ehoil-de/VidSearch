@@ -128,8 +128,27 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - Google Drive OAuth 토큰은 `cloud_tokens` 테이블에 저장하고, `GET /google-drive/files`로 영상 파일 목록을 조회한다.
 - 분석 상태와 결과는 PostgreSQL에 저장된다. 서버 재시작 후에도 유지된다.
 - `DELETE /videos/{video_id}`는 소유권 확인 후 기록된 S3 원본·썸네일과 DB 레코드를 정리한다. S3 삭제 실패 시 DB를 유지해 재시도할 수 있다.
-- `MEDIA_STORAGE=s3`에서는 신규 원본과 썸네일을 사용자·영상별 비공개 S3 경로에 보관하고, 분석용 로컬 파일은 정리한다. 기본 예시의 `local` 모드는 기존 파일 처리 방식을 유지한다.
-- `/images/{filename}`은 소유권을 확인한 뒤 S3 썸네일로 60초 서명 URL을 발급해 이동시킨다. S3 경로가 없는 기존 썸네일은 `backend/uploads/images/`에서 제공한다.
+- `/images/{filename}`은 소유권을 확인한 뒤 S3 썸네일로 60초 서명 URL을 발급해 이동시킨다. S3 경로가 없는 로컬 썸네일은 `backend/uploads/images/`에서 제공한다.
+
+**저장 계층 (`backend/storage/`)**
+
+- API·Worker는 파일 경로를 직접 다루지 않고 공통 인터페이스 `Storage`(`put` / `get` / `delete` / `delete_prefix` / `exists` / `url`)만 호출한다.
+- `MEDIA_STORAGE=local`(기본)은 `LocalStorage`로 `backend/uploads/` 아래에, `MEDIA_STORAGE=s3`는 `S3Storage`(boto3)로 AWS S3에 저장한다. `S3_ENDPOINT_URL`을 지정하면 같은 코드로 MinIO 등 S3 호환 저장소를 사용한다.
+- 분석 중 생기는 오디오 청크 등 중간 파일은 영상별 임시 작업 폴더(`WORK_DIR`, 기본 `/tmp/vidsearch/work/<id>`)에서 만들고, 끝나면 폴더째 지운다.
+- 보관 대상은 다시 쓸 가치가 있는 파생 데이터다: 썸네일, 메타데이터(`metadata.json`), 전사 결과(`transcript.txt`, `segments.json`). 오디오 청크는 보관하지 않는다.
+- `MEDIA_STORAGE=s3`에서는 원본 영상도 보관한다. API와 SQS Worker가 서로 다른 컨테이너에서 실행되므로 Worker가 원본을 내려받는 통로가 S3뿐이기 때문이다.
+- 객체 키는 서버가 `users/{user_id}/videos/{video_id}/...`로 만들고, DB에 기록된 키도 같은 영상의 경로인지 확인한 뒤에만 읽기·서명·삭제한다.
+- 영상을 삭제하면 원본·썸네일과 `artifacts/` 아래 파일을 함께 지운다. 저장소 삭제가 실패하면 DB 레코드를 남겨 다시 시도할 수 있다.
+
+```text
+users/{user_id}/videos/{video_id}/
+├── source.mp4              # 원본 (s3 모드)
+├── thumbnail.jpg           # 썸네일 (s3 모드, 로컬은 images/{video_id}.jpg)
+└── artifacts/
+    ├── metadata.json       # ffprobe 메타데이터
+    ├── transcript.txt      # 병합된 전사 텍스트
+    └── segments.json       # 타임스탬프별 전사 구간
+```
 
 **프론트엔드**
 
@@ -149,7 +168,9 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/worker/services/media.py`: 메타데이터 추출, 오디오 추출/청크 분할, 썸네일 추출 로직
 - `backend/worker/services/transcription.py`: OpenAI Whisper 전사 로직
 - `backend/worker/services/analysis.py`: GPT-4.1-mini 기반 요약/키워드/MVK 분석 로직
-- `backend/worker/services/storage.py`: 사용자별 S3 저장·다운로드·썸네일 서명·삭제
+- `backend/storage/base.py`: 저장소 공통 인터페이스(`Storage`)와 경로 검증
+- `backend/storage/local.py`, `backend/storage/s3.py`: 로컬 파일 저장소와 S3·MinIO 저장소 구현
+- `backend/storage/media.py`: 영상 단위 저장 규칙 (원본·썸네일·분석 결과 저장, 서명 URL, 삭제)
 - `backend/worker/services/queue.py`: SQS 메시지 전송·수신·삭제·숨김 시간 갱신
 - `backend/worker/job_state.py`: 작업 저장·재전송·실행권 획득·중단 복구
 - `backend/worker/jobs.py`, `backend/worker/consumer.py`: 독립 영상 분석과 SQS Worker 엔트리포인트
@@ -163,11 +184,10 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 - `backend/tests/`: backend `unittest` 테스트
 - `backend/test_report.py`: 실제 테스트 결과 기반 HTML·JSON·로그 보고서 생성
 - `alembic.ini`: Alembic 설정
-- `docker-compose.yml`: PostgreSQL 컨테이너 설정
+- `docker-compose.yml`: 로컬 전체 실행 구성 (PostgreSQL+pgvector, MinIO, 마이그레이션, API, 웹)
 - `.env.example`: 환경변수 예시
 - `backend/uploads/videos/`: Worker CLI용 입력 비디오 파일 위치
-- `backend/uploads/images/`: 서비스에서 유지하는 썸네일 이미지 출력 위치
-- `backend/uploads/audio/`, `backend/uploads/metadata/`, `backend/uploads/transcripts/`: 분석 중 생성되는 임시 산출물 위치. API 분석 완료 후 정리된다.
+- `backend/uploads/`: `MEDIA_STORAGE=local`의 저장소 루트. `images/`에 썸네일, `users/.../artifacts/`에 메타데이터·전사 결과를 둔다.
 - `backend/requirements.txt`: backend Python 의존성
 - `frontend/`: React + Vite 프론트엔드
 - `frontend/src/app/components/DropboxBrowser.tsx`: Dropbox 파일 탐색 다이얼로그
@@ -203,6 +223,30 @@ Python은 OpenAI SDK, Whisper, ffmpeg 연동 등 AI 처리 중심 백엔드에 �
 ---
 
 ## 실행 방법
+
+### 빠른 시작: Docker Compose
+
+Docker만 있으면 DB(PostgreSQL + pgvector), MinIO, API, 웹을 한 번에 실행할 수 있다. ffmpeg은 API 이미지에 포함되어 있다.
+
+```bash
+cp .env.example .env   # OPENAI_API_KEY, Google 로그인 값을 채운다
+make up                # = docker compose up -d --build
+```
+
+| 주소 | 용도 |
+|------|------|
+| http://localhost:5173 | 웹 (`/api`는 API로 전달) |
+| http://localhost:8000 | API |
+| http://localhost:9001 | MinIO 콘솔 (`MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`) |
+
+- Compose 안의 API는 항상 `MEDIA_STORAGE=s3` + MinIO(`S3_ENDPOINT_URL=http://minio:9000`)를 쓴다. 버킷은 `minio-init`이 자동으로 만든다.
+- 썸네일 서명 URL은 브라우저가 접근할 수 있도록 `S3_PUBLIC_ENDPOINT_URL`(기본 `http://localhost:9000`)로 만든다.
+- DB 마이그레이션은 `migrate` 서비스가 API 시작 전에 실행한다.
+- 공식 `minio/minio` 이미지 배포가 중단되어 같은 소스로 빌드한 `pgsty/minio` 이미지를 사용한다.
+- 중지는 `make down`, 로그는 `make logs`. 데이터는 `db_data`, `minio_data` 볼륨에 남는다.
+- `make dev`와 웹 컨테이너는 둘 다 5173 포트를 쓰므로 동시에 실행하지 않는다.
+
+아래는 호스트에서 직접 개발 서버를 띄우는 방법이다.
 
 ### 1. 의존성 설치
 
@@ -247,11 +291,13 @@ Google 로그인에는 `http://localhost:5173/api/auth/google/callback`, Google 
 
 Google Drive OAuth 앱에는 Drive API를 활성화해야 한다. 현재 구현은 `https://www.googleapis.com/auth/drive.readonly` scope를 사용하며, Drive에 저장된 영상 blob 파일을 `files.get` + `alt=media` 방식으로 임시 다운로드한다. 클라우드 연결은 VidSearch 로그인 후 시작하며, 콜백에서 사용자와 OAuth state를 확인한다.
 
-PostgreSQL은 Docker로 실행할 수 있다.
+PostgreSQL만 Docker로 띄우고 API·프론트는 호스트에서 실행할 수 있다.
 
 ```bash
-docker compose up -d
+docker compose up -d db
 ```
+
+호스트 실행에서도 MinIO를 쓰려면 `docker compose up -d minio minio-init` 후 `.env`에 `MEDIA_STORAGE=s3`, `S3_BUCKET=vidsearch`, `S3_ENDPOINT_URL=http://localhost:9000`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`(MinIO 계정)를 지정한다.
 
 스키마가 최신이어야 하므로 Alembic 마이그레이션도 적용해야 한다.
 
@@ -314,9 +360,9 @@ python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe
 python -m backend.worker.worker backend/uploads/videos/video.mp4 --transcribe --language ko
 ```
 
-Worker CLI를 직접 실행하면 전사 파일이 아래 경로에 생성될 수 있다. API 분석 흐름에서는 DB 저장 후 임시 분석 산출물을 정리한다.
+Worker CLI는 결과 파일을 작업 폴더(`--work-dir`, 기본 `/tmp/vidsearch/work/<영상 이름>/`)에 남긴다. API 분석 흐름에서는 보관할 결과만 저장 계층으로 옮기고 작업 폴더를 지운다.
 
-- 전사 텍스트: `backend/uploads/transcripts/txt/<video_id>/merged.txt`
-- 구간별 타임스탬프: `backend/uploads/transcripts/segments/<video_id>/merged.segments.json`
+- 전사 텍스트: `<work-dir>/transcripts/txt/<영상 이름>/merged.txt`
+- 구간별 타임스탬프: `<work-dir>/transcripts/segments/<영상 이름>/merged.segments.json`
 
 ---

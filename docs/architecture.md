@@ -19,6 +19,7 @@
 - `backend/worker/services/media.py` — 메타데이터 추출, 오디오 추출/청크 분할, 썸네일 추출
 - `backend/worker/services/transcription.py` — Whisper 전사
 - `backend/worker/services/analysis.py` — GPT-4.1-mini 기반 요약/키워드/MVK 분석
+- `backend/storage/` — 저장 계층. 공통 인터페이스와 Local·S3(MinIO) 구현, 영상 단위 저장 규칙
 - `frontend/` — 업로드, Dropbox/Google Drive 브라우저, 분석 진행, 라이브러리, 검색, 상세 모달, AI 요약 팝오버
 
 현재 아직 없는 것:
@@ -39,10 +40,66 @@
 각 역할은 다음과 같다.
 
 - API는 업로드나 소스 참조를 받고 빠르게 응답한다.
-- Storage는 원본 미디어를 보관한다. 현재는 로컬 업로드를 직접 받거나 Dropbox/Google Drive의 경로 참조를 등록한 뒤, 분석 시에만 임시 파일로 다운로드한다.
+- Storage는 원본과 파생 데이터(썸네일·메타데이터·전사 결과)를 보관한다. 구현은 아래 "저장 계층"을 따른다.
 - Worker는 시간이 오래 걸리는 미디어 분석을 수행한다.
 - Database는 구조화된 결과와 처리 상태를 저장한다.
 - Frontend는 검색과 타임스탬프 이동 기능을 제공한다.
+
+## 저장 계층
+
+API와 Worker는 파일 경로를 직접 다루지 않고 `backend/storage/`의 인터페이스만 호출한다.
+
+```text
+ api/main.py · api/dropbox.py · api/google_drive.py · worker/jobs.py
+                         │
+                         ▼
+        storage/media.py  (영상 단위 규칙: 경로 생성·소유권 검증)
+                         │  get_storage()  ← MEDIA_STORAGE
+             ┌───────────┴────────────┐
+             ▼                        ▼
+   LocalStorage (local.py)     S3Storage (s3.py, boto3)
+   backend/uploads/            AWS S3  또는  MinIO (S3_ENDPOINT_URL)
+```
+
+### 인터페이스 (`storage/base.py`)
+
+| 메서드 | 설명 |
+|--------|------|
+| `put(key, path, content_type)` | 로컬 파일을 key 위치에 저장 |
+| `get(key, path)` | key 객체를 로컬 path로 내려받기. 없으면 `MediaObjectNotFound` |
+| `delete(keys)` | 지정한 객체만 삭제. S3는 1000개 단위로 나눠 요청 |
+| `delete_prefix(prefix)` | prefix(`/`로 끝남) 아래 객체 모두 삭제 |
+| `exists(key)` | 객체 존재 여부. 권한·네트워크 오류는 숨기지 않고 예외로 올림 |
+| `url(key, method)` | 브라우저용 서명 URL. 로컬은 `None`을 돌려 API가 파일을 직접 응답 |
+
+모든 키는 상대 경로만 허용한다(`..`·절대 경로 거부). 메서드는 blocking I/O라서 `media.py`가 `asyncio.to_thread`로 호출한다.
+
+### 백엔드 선택
+
+| 환경변수 | 값 | 동작 |
+|----------|----|------|
+| `MEDIA_STORAGE` | `local` (기본) | `LocalStorage`, 루트는 `LOCAL_STORAGE_ROOT` 또는 `backend/uploads/` |
+| `MEDIA_STORAGE` | `s3` | `S3Storage`, 버킷은 영상에 기록된 값 우선, 없으면 `S3_BUCKET` |
+| `S3_ENDPOINT_URL` | 예: `http://minio:9000` | S3 호환 저장소 사용. 경로 방식 주소, `AWS_PROFILE` 무시, SSE 생략 |
+| `S3_PUBLIC_ENDPOINT_URL` | 예: `http://localhost:9000` | 썸네일 서명 URL의 주소. 컨테이너 내부 주소와 브라우저 주소가 다를 때 사용 |
+| `WORK_DIR` | 기본 `/tmp/vidsearch/work` | 분석 중간 파일용 임시 작업 폴더 루트 |
+
+### 무엇을 저장하는가
+
+| 데이터 | local | s3 | 이유 |
+|--------|-------|----|------|
+| 원본 영상 | 저장 안 함 (분석 후 삭제) | `source.<ext>` | SQS Worker는 API와 디스크를 공유하지 않아 S3로만 원본을 받는다 |
+| 썸네일 | `images/{video_id}.jpg` | `thumbnail.jpg` | 라이브러리 화면 표시 |
+| 메타데이터·전사 | `users/.../artifacts/` | `artifacts/` | 재처리·내보내기용 파생 데이터 |
+| 오디오 청크 | 저장 안 함 | 저장 안 함 | 전사가 끝나면 쓸모없는 중간 파일 |
+
+- 전사 텍스트와 요약은 DB(`segments`, `summaries`)가 원본이다. `artifacts/` 저장이 실패해도 분석은 성공으로 두고 경고 로그만 남긴다.
+- 원본·썸네일 키는 DB(`source_object_key`, `thumbnail_object_key`)에 기록하고, `artifacts/`는 `users/{user_id}/videos/{video_id}/artifacts/` 규칙으로 찾는다.
+- 영상 삭제 시 원본·썸네일·`artifacts/`를 먼저 지우고, 성공한 뒤에 DB 레코드를 지운다.
+
+### 로컬 실행 구성 (`docker-compose.yml`)
+
+`db`(pgvector/pgvector:pg18) → `migrate`(alembic) / `minio` → `minio-init`(버킷 생성) → `api` → `web`(nginx, `/api` 프록시) 순서로 healthcheck와 `depends_on`을 걸어 `docker compose up` 한 번으로 실행된다. API 컨테이너는 `MEDIA_STORAGE=s3`와 MinIO를 사용한다.
 
 ## 의도한 처리 흐름
 
