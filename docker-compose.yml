@@ -22,7 +22,6 @@ x-backend: &backend
     S3_ENDPOINT_URL: http://minio:9000
     S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:9000}
     AWS_REGION: us-east-1
-    AWS_PROFILE: ""
     AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-vidsearch}
     AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-vidsearch-local-secret}
   init: true

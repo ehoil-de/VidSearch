@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import boto3
+import botocore.session
 from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
@@ -23,9 +24,17 @@ def public_endpoint_url() -> str | None:
     return os.getenv("S3_PUBLIC_ENDPOINT_URL", "").strip() or endpoint_url()
 
 
+def _session(endpoint: str | None):
+    if endpoint:
+        # MinIO 등은 AWS_ACCESS_KEY_ID/SECRET 고정 키만 쓴다. 로컬 .env의 AWS_PROFILE이 컨테이너에 없어도 실패하지 않게 프로필 조회를 끈다.
+        core = botocore.session.Session(session_vars={"profile": (None, None, None, None)})
+        return boto3.Session(botocore_session=core)
+    return boto3.Session(profile_name=os.getenv("AWS_PROFILE") or None)
+
+
 def s3_client(endpoint: str | None = None):
     endpoint = endpoint or endpoint_url()
-    session = boto3.Session(profile_name=os.getenv("AWS_PROFILE") or None)
+    session = _session(endpoint)
     return session.client(
         "s3",
         region_name=os.getenv("AWS_REGION", "ap-southeast-2"),
