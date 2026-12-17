@@ -3,14 +3,14 @@ import ssl
 import unittest
 from unittest.mock import patch
 
-from backend.db.connection import database_connect_args
+from backend.db.connection import CONNECT_TIMEOUT, database_connect_args
 
 
 class DatabaseConnectionTests(unittest.TestCase):
-    def test_local_connection_keeps_existing_driver_defaults(self):
-        """CA 파일을 지정하지 않으면 기존 로컬 DB 연결의 기본 설정을 유지하는지 확인합니다."""
+    def test_local_connection_sets_only_connect_timeout(self):
+        """CA 파일을 지정하지 않으면 SSL 없이 연결 타임아웃만 설정하는지 확인합니다."""
         with patch.dict(os.environ, {"DATABASE_SSL_CA": ""}):
-            self.assertEqual(database_connect_args(), {})
+            self.assertEqual(database_connect_args(), {"timeout": CONNECT_TIMEOUT})
 
     def test_rds_connection_uses_certificate_and_hostname_verification(self):
         """RDS 연결은 지정한 CA로 인증서와 서버 호스트 이름을 검증하는지 확인합니다."""
