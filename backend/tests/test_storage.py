@@ -46,11 +46,16 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_storage_does_not_call_s3(self):
         """로컬 모드에서는 기존 파일 흐름을 유지하고 S3 업로드를 호출하지 않는지 확인합니다."""
-        with patch.dict(os.environ, {"MEDIA_STORAGE": "local"}):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"MEDIA_STORAGE": "local", "LOCAL_STORAGE_ROOT": directory}):
+            image = Path(directory) / "work" / "image.jpg"
+            image.parent.mkdir()
+            image.write_bytes(b"jpeg")
             await storage.store_source(self.video, Path("source.mp4"))
-            await storage.store_thumbnail(self.video, Path("image.jpg"))
+            await storage.store_thumbnail(self.video, image)
+            self.assertEqual((Path(directory) / "images" / f"{self.video.id}.jpg").read_bytes(), b"jpeg")
         self.client.upload_file.assert_not_called()
         self.assertIsNone(self.video.storage_bucket)
+        self.assertIsNone(self.video.thumbnail_object_key)
 
     async def test_ownerless_video_and_missing_bucket_are_rejected(self):
         """소유자가 없거나 버킷 설정이 빠졌을 때 파일을 업로드하지 않는지 확인합니다."""

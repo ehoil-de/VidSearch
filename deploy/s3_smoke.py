@@ -23,6 +23,7 @@ from backend.api import auth, main
 from backend.db.database import engine, get_db
 from backend.db.models import AuthSession, User, Video
 from backend.storage import media as storage
+from backend.worker.worker import work_dir_for
 from deploy.rds_migrate import connect, read_target, snapshot
 
 
@@ -129,7 +130,7 @@ async def run():
                             verify('original_checksum_matches', hashlib.sha256(stored_bytes).digest() == hashlib.sha256(original_bytes).digest())
                             thumbnail = await object_bytes(bucket, temporary_video.thumbnail_object_key)
                             verify('thumbnail_is_jpeg', thumbnail.startswith(b'\xff\xd8'))
-                            verify('temporary_local_files_removed', not (main.UPLOAD_DIR / f'{video_id}.mp4').exists() and not (main.IMAGES_DIR / f'{video_id}.jpg').exists())
+                            verify('temporary_local_files_removed', not (main.UPLOAD_DIR / f'{video_id}.mp4').exists() and not work_dir_for(str(video_id)).exists())
                             async with httpx.AsyncClient(timeout=30) as network:
                                 for method in ('GET', 'HEAD'):
                                     response = await client.request(method, image_path)
@@ -157,7 +158,8 @@ async def run():
         main.app.dependency_overrides.update(original_overrides)
         if temporary_video:
             await storage.delete_media(temporary_video)
-            main._cleanup_generated_files(temporary_video)
+            await storage.delete_artifacts(temporary_video)
+            storage.delete_local_thumbnail(temporary_video)
         await engine.dispose()
         checks['existing_database_unchanged'] = before == await database_snapshot()
     report['success'] = 'error_type' not in report and bool(checks) and all(checks.values())

@@ -10,13 +10,12 @@ from sqlalchemy import select
 
 from backend.db.database import AsyncSessionLocal, engine
 from backend.db.models import Video
-from backend.storage.media import s3_client, storage_enabled, store_thumbnail
+from backend.storage.media import local_thumbnail_path, s3_client, storage_enabled, store_thumbnail
 
 
 async def migrate(apply: bool):
     if apply and not storage_enabled():
         raise RuntimeError("MEDIA_STORAGE=s3 is required for --apply")
-    images = Path(__file__).resolve().parent.parent / "backend" / "uploads" / "images"
     report = {"checked_at": datetime.now(UTC).isoformat(), "applied": apply, "migrated": 0, "eligible": 0, "missing": 0, "ownerless": 0, "already_stored": 0}
     try:
         async with AsyncSessionLocal() as db:
@@ -28,7 +27,7 @@ async def migrate(apply: bool):
                 if video.user_id is None:
                     report["ownerless"] += 1
                     continue
-                path = images / Path(video.thumbnail_url).name
+                path = local_thumbnail_path(Path(video.thumbnail_url).name)
                 if not path.is_file():
                     report["missing"] += 1
                     continue

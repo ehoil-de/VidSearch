@@ -69,7 +69,7 @@ class QueueJobsTests(unittest.IsolatedAsyncioTestCase):
         async def analyze(path, **options):
             self.assertEqual(path.read_bytes(), b"video")
             await options["stage_callback"]("transcribing")
-            image = Path(options["thumbnail_output_dir"]) / f"{path.stem}.jpg"
+            image = Path(options["work_dir"]) / "images" / f"{path.stem}.jpg"
             image.parent.mkdir(parents=True, exist_ok=True)
             image.write_bytes(b"jpeg")
             return {"metadata": {"has_audio": True, "duration_seconds": 1, "video_codec": "h264", "width": 100, "height": 100}, "thumbnail_path": str(image), "transcription": {"text": "text", "segments": [{"start": 0, "end": 1, "text": "text"}]}, "analysis": {"summary": "summary", "keywords": [], "mvk": []}}

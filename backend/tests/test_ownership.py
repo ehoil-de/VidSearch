@@ -120,9 +120,10 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.aclose)
         self.login(0)
         self.tempdir = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.object(main, "IMAGES_DIR", Path(self.tempdir)))
+        self.enterContext(patch.dict(os.environ, {"LOCAL_STORAGE_ROOT": self.tempdir, "WORK_DIR": str(Path(self.tempdir) / "work")}))
+        (Path(self.tempdir) / "images").mkdir()
         for index in range(2):
-            (Path(self.tempdir) / f"{index}.jpg").write_bytes(f"image-{index}".encode())
+            (Path(self.tempdir) / "images" / f"{index}.jpg").write_bytes(f"image-{index}".encode())
         self.enterContext(patch.object(dropbox, "_dropbox_settings", return_value=("key", "secret", "http://test/auth/dropbox/callback", "http://test")))
         self.enterContext(patch.object(google_drive, "_google_drive_settings", return_value=("key", "secret", "http://test/auth/google-drive/callback", "http://test")))
 
@@ -297,7 +298,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
             for path in (f"/clips/{clip_id}", f"/clip-libraries/{library_id}", f"/folders/{folder_id}"):
                 response = await self.client.delete(path)
                 self.assertEqual(response.status_code, 200, response.text)
-            with patch.object(main, "_cleanup_generated_files") as cleanup:
+            with patch.object(main, "delete_local_thumbnail") as cleanup:
                 response = await self.client.delete(f"/videos/{self.videos[index].id}")
                 self.assertEqual(response.status_code, 200, response.text)
                 cleanup.assert_called_once()
@@ -516,7 +517,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         video.source_object_key = f"users/{video.user_id}/videos/{video.id}/source.mp4"
         self.session.commit()
         path = Path(self.tempdir) / f"{video.id}.mp4"
-        image = Path(self.tempdir) / f"{video.id}.jpg"
+        image = Path(self.tempdir) / "work" / str(video.id) / "images" / f"{video.id}.jpg"
 
         async def download(record, destination):
             self.assertEqual(record.id, video.id)
@@ -524,6 +525,8 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
 
         async def analyze(source, **kwargs):
             self.assertEqual(source.read_bytes(), b"downloaded-video")
+            self.assertEqual(Path(kwargs["work_dir"]), image.parent.parent)
+            image.parent.mkdir(parents=True)
             image.write_bytes(b"image")
             return {"metadata": {"has_audio": True, "source_path": str(source), "duration_seconds": 30, "video_codec": "h264", "width": 100, "height": 100}, "thumbnail_path": str(image), "transcription": None, "analysis": None}
 
@@ -536,7 +539,6 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
             patch.object(main, "download_source", side_effect=download),
             patch.object(main, "analyze_video", side_effect=analyze),
             patch.object(main, "store_thumbnail", side_effect=upload_thumbnail),
-            patch.object(main, "_cleanup_analysis_artifacts"),
         ):
             await main.run_analyze(video.id, path, transcribe=False)
         self.session.refresh(video)
@@ -544,7 +546,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(video.source_path, f"s3://bucket/{video.source_object_key}")
         self.assertIsNotNone(video.thumbnail_object_key)
         self.assertFalse(path.exists())
-        self.assertFalse(image.exists())
+        self.assertFalse(image.parent.parent.exists())
 
     async def test_cloud_workers_store_owned_s3_files_and_handle_storage_failures(self):
         """Dropbox·Drive Worker가 본인 S3 경로에 저장하고 저장 실패 시 오류 상태와 원본 보존을 처리하는지 확인합니다."""
@@ -563,7 +565,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                     self.session.add(video)
                     self.session.commit()
                     video_id = video.id
-                    image = Path(self.tempdir) / f"{video_id}.jpg"
+                    image = Path(self.tempdir) / "work" / str(video_id) / "images" / f"{video_id}.jpg"
                     uploaded_keys = []
 
                     def upload(source, bucket, key, **kwargs):
@@ -576,6 +578,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
 
                     async def analyze(source, **kwargs):
                         self.assertEqual(source.read_bytes(), b"video")
+                        image.parent.mkdir(parents=True)
                         image.write_bytes(b"image")
                         return {"metadata": {"has_audio": True, "source_path": str(source), "duration_seconds": 30, "video_codec": "h264", "width": 100, "height": 100}, "thumbnail_path": str(image), "transcription": None, "analysis": None}
 
@@ -602,8 +605,7 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(bool(video.source_object_key), failure != "source")
                     self.assertEqual(bool(video.thumbnail_object_key), failure is None)
                     self.assertFalse((Path(self.tempdir) / f"{video_id}.mp4").exists())
-                    if failure is None:
-                        self.assertFalse(image.exists())
+                    self.assertFalse(image.parent.parent.exists())
 
     async def test_workers_preserve_ownership_on_success_and_failure(self):
         """세 Worker가 성공·실패해도 영상 소유권을 유지하고 성공 결과 저장과 임시 파일 정리를 수행하는지 확인합니다."""
@@ -621,9 +623,11 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                         video = Video(id=uuid.uuid4(), user_id=self.users[index].id, filename="sample.mp4", filesize=5, status="uploading")
                         self.session.add(video)
                         self.session.commit()
+                        thumbnail = Path(self.tempdir) / "thumbnail.jpg"
+                        thumbnail.write_bytes(b"image")
                         result = {
                             "metadata": {"has_audio": True, "source_path": "local", "duration_seconds": 30, "video_codec": "h264", "width": 100, "height": 100},
-                            "thumbnail_path": "image.jpg", "transcription": {"text": "text", "segments": [{"start": 0, "end": 10, "text": "text"}]},
+                            "thumbnail_path": str(thumbnail), "transcription": {"text": "text", "segments": [{"start": 0, "end": 10, "text": "text"}]},
                             "analysis": {"summary": "summary", "keywords": [], "mvk": []},
                         }
 
@@ -641,7 +645,6 @@ class OwnershipTests(unittest.IsolatedAsyncioTestCase):
                         with (
                             patch.object(module, "AsyncSessionLocal", return_value=self.db),
                             patch.object(module, "analyze_video", side_effect=analyze),
-                            patch.object(module, "_cleanup_analysis_artifacts"),
                             patch.object(module, "UPLOAD_DIR", Path(self.tempdir)),
                             patch.object(dropbox, "_make_dbx", return_value=cloud_client),
                             patch.object(google_drive, "_request_refreshed_access_token", new_callable=AsyncMock, return_value="access"),

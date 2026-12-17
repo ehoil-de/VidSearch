@@ -2,6 +2,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Awaitable, Callable
 from backend.worker.services.media import extract_audio, probe_video, extract_thumbnail, split_audio
@@ -90,6 +93,21 @@ async def _transcribe_chunked(
     }
 
 
+def work_root() -> Path:
+    """임시 작업 폴더의 루트. WORK_DIR 환경변수로 바꿀 수 있다(기본 /tmp/vidsearch/work)."""
+    return Path(os.getenv("WORK_DIR", "").strip() or Path(tempfile.gettempdir()) / "vidsearch" / "work")
+
+
+def work_dir_for(name: str) -> Path:
+    """영상 하나를 처리하는 동안 쓰는 임시 작업 폴더 경로."""
+    return work_root() / name
+
+
+def remove_work_dir(path: str | Path) -> None:
+    """임시 작업 폴더를 지운다. 저장 계층에 보관한 결과에는 영향을 주지 않는다."""
+    shutil.rmtree(path, ignore_errors=True)
+
+
 # ==========================================
 # 함수명: analyze_video
 # 인자:
@@ -114,10 +132,11 @@ async def _transcribe_chunked(
 async def analyze_video(
     video_path: str | Path,
     *,
-    audio_output_dir: str | Path = "backend/uploads/audio",
-    metadata_output_dir: str | Path = "backend/uploads/metadata",
-    transcript_output_dir: str | Path = "backend/uploads/transcripts",
-    thumbnail_output_dir: str | Path = "backend/uploads/images",
+    work_dir: str | Path | None = None,
+    audio_output_dir: str | Path | None = None,
+    metadata_output_dir: str | Path | None = None,
+    transcript_output_dir: str | Path | None = None,
+    thumbnail_output_dir: str | Path | None = None,
     transcribe: bool = True,
     transcription_model: str = "whisper-1",
     language: str = "en",
@@ -128,10 +147,12 @@ async def analyze_video(
     stage_callback: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict:
     video_path = Path(video_path).expanduser().resolve()
-    audio_output_dir = Path(audio_output_dir).expanduser().resolve()
-    metadata_output_dir = Path(metadata_output_dir).expanduser().resolve()
-    transcript_output_dir = Path(transcript_output_dir).expanduser().resolve()
-    thumbnail_output_dir = Path(thumbnail_output_dir).expanduser().resolve()
+    # 처리 중 생기는 파일은 임시 작업 폴더에 둔다. 보관할 결과는 호출한 쪽이 저장 계층(backend.storage)으로 옮긴다.
+    work_dir = Path(work_dir) if work_dir else work_dir_for(video_path.stem)
+    audio_output_dir = Path(audio_output_dir or work_dir / "audio").expanduser().resolve()
+    metadata_output_dir = Path(metadata_output_dir or work_dir / "metadata").expanduser().resolve()
+    transcript_output_dir = Path(transcript_output_dir or work_dir / "transcripts").expanduser().resolve()
+    thumbnail_output_dir = Path(thumbnail_output_dir or work_dir / "images").expanduser().resolve()
 
     loop = asyncio.get_event_loop()
 
@@ -254,23 +275,29 @@ def main() -> None:
         default="backend/uploads/videos/sample_vid.mp4",
         help="Path to the source video file.",
     )
+    # 결과 파일을 모아 둘 작업 폴더를 지정한다. 생략하면 WORK_DIR(기본 /tmp/vidsearch/work)/<영상 이름>을 쓴다.
+    parser.add_argument(
+        "--work-dir",
+        default=None,
+        help="Directory for all generated files. Defaults to $WORK_DIR/<video name>.",
+    )
     # 추출된 wav 오디오를 저장할 폴더를 지정한다.
     parser.add_argument(
         "--audio-output-dir",
-        default="backend/uploads/audio",
-        help="Directory where the extracted audio file will be written.",
+        default=None,
+        help="Directory where the extracted audio file will be written. Defaults to <work-dir>/audio.",
     )
     # 추출된 메타데이터 JSON을 저장할 폴더를 지정한다.
     parser.add_argument(
         "--metadata-output-dir",
-        default="backend/uploads/metadata",
-        help="Directory where the extracted metadata JSON file will be written.",
+        default=None,
+        help="Directory where the extracted metadata JSON file will be written. Defaults to <work-dir>/metadata.",
     )
     # 전사 결과 txt/json 파일을 저장할 폴더를 지정한다.
     parser.add_argument(
         "--transcript-output-dir",
-        default="backend/uploads/transcripts",
-        help="Directory where the transcript text file will be written.",
+        default=None,
+        help="Directory where the transcript text file will be written. Defaults to <work-dir>/transcripts.",
     )
     # ffprobe의 원본 JSON payload까지 결과에 포함할지 여부를 정한다.
     parser.add_argument(
@@ -306,6 +333,7 @@ def main() -> None:
 
     result = asyncio.run(analyze_video(
         args.video_path,
+        work_dir=args.work_dir,
         audio_output_dir=args.audio_output_dir,
         metadata_output_dir=args.metadata_output_dir,
         transcript_output_dir=args.transcript_output_dir,

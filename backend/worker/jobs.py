@@ -1,5 +1,4 @@
 import asyncio
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,11 +8,11 @@ from backend.search import embeddings, indexing
 from backend.worker import job_state
 from backend.worker.services import cloud_download
 from backend.storage import media as storage
-from backend.worker.worker import analyze_video
+from backend.worker.worker import analyze_video, remove_work_dir, work_dir_for
 
 
 async def process(claim):
-    directory = Path("/tmp/vidsearch/jobs") / str(claim.job_id) / str(claim.token)
+    directory = work_dir_for(f"jobs/{claim.job_id}/{claim.token}")
     directory.mkdir(parents=True, exist_ok=True)
     uncommitted = None
     try:
@@ -47,7 +46,7 @@ async def process(claim):
             await job_state.stage(claim, status)
 
         options = {key: claim.options[key] for key in ("transcribe", "language", "analysis_language", "prompt", "audio_format")}
-        result = await analyze_video(path, **options, audio_output_dir=directory / "audio", metadata_output_dir=directory / "metadata", transcript_output_dir=directory / "transcripts", thumbnail_output_dir=directory / "images", stage_callback=set_stage)
+        result = await analyze_video(path, **options, work_dir=directory, stage_callback=set_stage)
         if not result["metadata"]["has_audio"]:
             raise ValueError("오디오 트랙이 없는 영상입니다.")
         if options["transcribe"] and result["transcription"] is None:
@@ -78,6 +77,7 @@ async def process(claim):
             job.lease_token, job.lease_expires_at = None, None
             await db.commit()
         uncommitted = None
+        await storage.store_artifacts(media, result)
         if embeddings.enabled():
             try:
                 async with AsyncSessionLocal() as index_db:
@@ -102,4 +102,4 @@ async def process(claim):
                 await storage.delete_media(uncommitted)
             except Exception:
                 pass
-        shutil.rmtree(directory, ignore_errors=True)
+        remove_work_dir(directory)

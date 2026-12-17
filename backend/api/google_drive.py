@@ -1,5 +1,4 @@
 import os
-import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -13,16 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.db.database import AsyncSessionLocal, get_db
 from backend.db.models import CloudToken, Folder, Segment, Summary, User, Video
 from backend.api.auth import cloud_oauth_redirect, require_user, valid_cloud_oauth_state
-from backend.worker.worker import analyze_video
-from backend.storage.media import store_source, store_thumbnail
+from backend.worker.worker import analyze_video, remove_work_dir, work_dir_for
+from backend.storage.media import store_artifacts, store_source, store_thumbnail
 from backend.worker.services.queue import queue_enabled
 from backend.worker.job_state import create_job, dispatch
 
 UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
-METADATA_DIR = Path(__file__).parent.parent / "uploads" / "metadata"
-AUDIO_DIR = Path(__file__).parent.parent / "uploads" / "audio"
-TRANSCRIPTS_DIR = Path(__file__).parent.parent / "uploads" / "transcripts"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 AUTH_BASE = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -67,16 +63,6 @@ async def _get_folder_or_400(db: AsyncSession, folder_id: str, user: User) -> Fo
     if not folder or folder.user_id != user.id:
         raise HTTPException(status_code=400, detail="folder_id를 찾을 수 없습니다.")
     return folder
-
-
-def _cleanup_analysis_artifacts(stem: str) -> None:
-    (METADATA_DIR / f"{stem}.json").unlink(missing_ok=True)
-    for audio_path in AUDIO_DIR.glob(f"{stem}.*"):
-        if audio_path.is_file():
-            audio_path.unlink(missing_ok=True)
-    shutil.rmtree(AUDIO_DIR / stem, ignore_errors=True)
-    shutil.rmtree(TRANSCRIPTS_DIR / "txt" / stem, ignore_errors=True)
-    shutil.rmtree(TRANSCRIPTS_DIR / "segments" / stem, ignore_errors=True)
 
 
 async def _request_refreshed_access_token(refresh_token: str | None) -> str:
@@ -316,6 +302,7 @@ async def _run_analyze_google_drive(
     audio_format: str,
 ):
     video_path: Path | None = None
+    work_dir = work_dir_for(str(video_id))
     async with AsyncSessionLocal() as db:
         try:
             _ensure_google_drive_configured()
@@ -365,6 +352,7 @@ async def _run_analyze_google_drive(
             await db.commit()
             result = await analyze_video(
                 video_path,
+                work_dir=work_dir,
                 transcribe=transcribe,
                 language=language,
                 analysis_language=analysis_language,
@@ -415,8 +403,7 @@ async def _run_analyze_google_drive(
                 db.add(Summary(video_id=video_id, summary=note, keywords=[]))
 
             await db.commit()
-            if video.thumbnail_object_key:
-                Path(result["thumbnail_path"]).unlink(missing_ok=True)
+            await store_artifacts(video, result)
 
         except httpx.HTTPStatusError as exc:
             await db.rollback()
@@ -448,7 +435,7 @@ async def _run_analyze_google_drive(
                     video.error = str(exc)
                     await err_db.commit()
         finally:
-            _cleanup_analysis_artifacts(str(video_id))
+            remove_work_dir(work_dir)
             if video_path:
                 video_path.unlink(missing_ok=True)
 

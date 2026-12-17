@@ -1,6 +1,5 @@
 import asyncio
 import uuid
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -12,9 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import Text, cast, or_, select
 from sqlalchemy.orm import selectinload
 
-from backend.worker.worker import analyze_video
+from backend.worker.worker import analyze_video, remove_work_dir, work_dir_for
 from backend.worker.services.analysis import analyze_clip_library, analyze_clip_text
-from backend.storage.media import MediaObjectNotFound, MediaStorageError, delete_media, download_source, store_source, store_thumbnail, thumbnail_url
+from backend.storage.media import (
+    MediaObjectNotFound, MediaStorageError, delete_artifacts, delete_local_thumbnail, delete_media, download_source,
+    local_thumbnail_path, store_artifacts, store_source, store_thumbnail, thumbnail_url,
+)
 from backend.worker.services.queue import QueueError, queue_enabled
 from backend.worker.job_state import create_job, dispatch
 from backend.db.database import get_db, AsyncSessionLocal
@@ -43,15 +45,9 @@ app.include_router(dropbox_router)
 app.include_router(google_drive_router)
 app.include_router(auth_router)
 
-IMAGES_DIR = Path(__file__).parent.parent / "uploads" / "images"
-IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 UPLOAD_DIR = Path("/tmp/vidsearch")
 UPLOAD_DIR.mkdir(exist_ok=True)
-METADATA_DIR = Path(__file__).parent.parent / "uploads" / "metadata"
-AUDIO_DIR = Path(__file__).parent.parent / "uploads" / "audio"
-TRANSCRIPTS_DIR = Path(__file__).parent.parent / "uploads" / "transcripts"
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 
@@ -75,7 +71,10 @@ async def get_image(filename: str, request: Request, db: AsyncSession = Depends(
         except MediaStorageError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return RedirectResponse(url, headers={"Cache-Control": "private, no-store"})
-    image_path = IMAGES_DIR / filename
+    try:
+        image_path = local_thumbnail_path(filename)
+    except MediaStorageError as exc:
+        raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.") from exc
     if not image_path.is_file():
         raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
     return FileResponse(image_path)
@@ -335,28 +334,6 @@ async def _save_upload_file(upload: UploadFile, destination: Path) -> int:
     return size
 
 
-def _cleanup_generated_files(video: Video) -> None:
-    stem = str(video.id)
-
-    thumbnail_name = Path(video.thumbnail_url).name if video.thumbnail_url else f"{stem}.jpg"
-    image_path = IMAGES_DIR / thumbnail_name
-    image_path.unlink(missing_ok=True)
-
-    _cleanup_analysis_artifacts(stem)
-
-
-def _cleanup_analysis_artifacts(stem: str) -> None:
-    (METADATA_DIR / f"{stem}.json").unlink(missing_ok=True)
-
-    for audio_path in AUDIO_DIR.glob(f"{stem}.*"):
-        if audio_path.is_file():
-            audio_path.unlink(missing_ok=True)
-
-    shutil.rmtree(AUDIO_DIR / stem, ignore_errors=True)
-    shutil.rmtree(TRANSCRIPTS_DIR / "txt" / stem, ignore_errors=True)
-    shutil.rmtree(TRANSCRIPTS_DIR / "segments" / stem, ignore_errors=True)
-
-
 async def _would_create_folder_cycle(db: AsyncSession, folder_id: uuid.UUID, parent_id: uuid.UUID | None) -> bool:
     current_id = parent_id
     while current_id is not None:
@@ -452,6 +429,7 @@ async def delete_folder(folder_id: str, db: AsyncSession = Depends(get_db), user
 # ==========================================
 async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = True, language: str = "en", analysis_language: str = "en", prompt: str = "", note: str = "", audio_format: str = "mp3"):
     completed = False
+    work_dir = work_dir_for(str(video_id))
     async with AsyncSessionLocal() as db:
         try:
             video = await db.get(Video, video_id)
@@ -465,6 +443,7 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
             await download_source(video, video_path)
             result = await analyze_video(
                 video_path,
+                work_dir=work_dir,
                 transcribe=transcribe,
                 language=language,
                 analysis_language=analysis_language,
@@ -510,8 +489,7 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
                 db.add(Summary(video_id=video_id, summary=note, keywords=[]))
 
             await db.commit()
-            if video.thumbnail_object_key:
-                Path(result["thumbnail_path"]).unlink(missing_ok=True)
+            await store_artifacts(video, result)
             completed = True
 
         except Exception as e:
@@ -523,7 +501,7 @@ async def run_analyze(video_id: uuid.UUID, video_path: Path, transcribe: bool = 
                 await db.commit()
 
         finally:
-            _cleanup_analysis_artifacts(str(video_id))
+            remove_work_dir(work_dir)
             video_path.unlink(missing_ok=True)
 
     if completed and embeddings.enabled():
@@ -1420,10 +1398,11 @@ async def delete_video(video_id: str, db: AsyncSession = Depends(get_db), user: 
     await db.execute(select(AnalysisJob).where(AnalysisJob.video_id == video.id).with_for_update())
     try:
         await delete_media(video)
+        await delete_artifacts(video)
     except MediaStorageError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     await db.delete(video)
     await db.commit()
-    _cleanup_generated_files(video)
+    delete_local_thumbnail(video)
 
     return {"detail": "삭제되었습니다."}

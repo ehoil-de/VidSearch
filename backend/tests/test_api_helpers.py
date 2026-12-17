@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from backend.api.main import _cleanup_generated_files, _save_upload_file, _serialize_video_result
+from backend.api.main import _save_upload_file, _serialize_video_result
 from backend.db.models import Segment, Summary, Video
 
 
@@ -39,51 +39,6 @@ class SaveUploadFileTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(size, 11)
             self.assertEqual(destination.read_bytes(), b"hello world")
             self.assertTrue(upload.closed)
-
-
-class CleanupGeneratedFilesTests(unittest.TestCase):
-    def test_removes_all_generated_artifacts_for_video(self) -> None:
-        """영상 삭제 시 썸네일·메타데이터·오디오·전사 산출물이 모두 정리되는지 확인합니다."""
-        video_id = uuid.uuid4()
-        video = Video(filename="sample.mp4", filesize=1, thumbnail_url=f"/images/{video_id}.jpg")
-        video.id = video_id
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            base = Path(tmpdir)
-            images = base / "images"
-            metadata = base / "metadata"
-            audio = base / "audio"
-            transcripts = base / "transcripts"
-
-            (images / "").mkdir(parents=True, exist_ok=True)
-            metadata.mkdir(parents=True, exist_ok=True)
-            audio.mkdir(parents=True, exist_ok=True)
-            (transcripts / "txt").mkdir(parents=True, exist_ok=True)
-            (transcripts / "segments").mkdir(parents=True, exist_ok=True)
-
-            (images / f"{video_id}.jpg").write_bytes(b"img")
-            (metadata / f"{video_id}.json").write_text("{}")
-            (audio / f"{video_id}.mp3").write_bytes(b"mp3")
-            (audio / f"{video_id}.wav").write_bytes(b"wav")
-            (audio / str(video_id)).mkdir(parents=True, exist_ok=True)
-            ((transcripts / "txt" / str(video_id))).mkdir(parents=True, exist_ok=True)
-            ((transcripts / "segments" / str(video_id))).mkdir(parents=True, exist_ok=True)
-
-            with (
-                patch("backend.api.main.IMAGES_DIR", images),
-                patch("backend.api.main.METADATA_DIR", metadata),
-                patch("backend.api.main.AUDIO_DIR", audio),
-                patch("backend.api.main.TRANSCRIPTS_DIR", transcripts),
-            ):
-                _cleanup_generated_files(video)
-
-            self.assertFalse((images / f"{video_id}.jpg").exists())
-            self.assertFalse((metadata / f"{video_id}.json").exists())
-            self.assertFalse((audio / f"{video_id}.mp3").exists())
-            self.assertFalse((audio / f"{video_id}.wav").exists())
-            self.assertFalse((audio / str(video_id)).exists())
-            self.assertFalse((transcripts / "txt" / str(video_id)).exists())
-            self.assertFalse((transcripts / "segments" / str(video_id)).exists())
 
 
 class SerializeVideoResultTests(unittest.TestCase):
